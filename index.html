@@ -623,6 +623,7 @@ html[data-theme="dark"] .nav-item.active{background:#202633; border-color:#fffff
 .tb-notif-ic{flex-shrink:0; width:32px; height:32px; border-radius:10px; display:inline-flex; align-items:center; justify-content:center;}
 .tb-notif-red{background:var(--red-soft); color:var(--red);}
 .tb-notif-blue{background:var(--navy-50); color:var(--accent-700);}
+.tb-notif-green{background:var(--green-soft,#dcfce7); color:var(--green,#16a34a);}
 .tb-notif-txt{display:flex; flex-direction:column; min-width:0; line-height:1.3;}
 .tb-notif-txt strong{font-size:13px; font-weight:600; color:var(--navy-900);}
 .tb-notif-txt small{font-size:12px; color:var(--t-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
@@ -2717,22 +2718,35 @@ const LEAVE_BATCH_LIMIT = 450; // batas aman Firestore batch (maks 500 operasi)
 //  2) dibuatkan record presensi "Izin" untuk tiap tanggal tsb.
 // Karena atomik, tidak mungkin status "disetujui" tersimpan tapi jadwalnya gagal berubah. Kalau gagal,
 // semua perubahan di layar dikembalikan (rollback) supaya admin tidak mengira sudah tersimpan.
-async function decideLeaveRequest(id, decision) {
+// Riwayat peninjauan izin/cuti (gaya Lembur): tiap keputusan DITAMBAHKAN, tidak menimpa.
+// Izin lama (sebelum ada riwayat) disusun dari decidedAt/decidedBy.
+function leaveReviewLog(lv) {
+  if (Array.isArray(lv.reviewLog) && lv.reviewLog.length) return lv.reviewLog;
+  if (lv.status !== LEAVE_STATUS.PENDING && lv.decidedAt) return [{ type: lv.status, by: lv.decidedBy || null, time: lv.decidedAt, note: lv.reviewNote || null }];
+  return [];
+}
+async function decideLeaveRequest(id, decision, byName, note) {
   const idx = store.leaves.findIndex(l => l.id === id);
   if (idx === -1) return null;
   const previous = store.leaves[idx];
   if (!userInDataScope(previous.userId)) throw new Error("Anda hanya bisa memproses izin/cuti karyawan di area Anda.");
   assertUserAreaOwned(previous.userId);
+  const nowIso = new Date().toISOString();
+  const cleanNote = String(note || "").trim().slice(0, 500) || null;
+  const reviewLog = [...leaveReviewLog(previous), { type: decision, by: byName || null, time: nowIso, note: decision === LEAVE_STATUS.PENDING ? null : cleanNote }];
+  const leavePatch = {
+    status: decision,
+    decidedAt: nowIso,
+    decidedBy: byName || null,
+    reviewNote: cleanNote,
+    reviewLog
+  };
   const updated = {
     ...previous,
-    status: decision,
-    decidedAt: new Date().toISOString()
+    ...leavePatch
   };
   const batch = db.batch();
-  batch.update(db.collection(COL.LEAVES).doc(id), {
-    status: decision,
-    decidedAt: updated.decidedAt
-  });
+  batch.update(db.collection(COL.LEAVES).doc(id), leavePatch);
   let ops = 1;
   const oldSchedules = new Map(); // id -> jadwal lama (untuk rollback)
   const newSchedules = new Map(); // id -> jadwal Izin baru
@@ -2817,16 +2831,19 @@ async function revokeLeaveApproval(id, opts) {
   const previous = store.leaves.find(l => l.id === id);
   if (!previous || !remove && previous.status !== LEAVE_STATUS.APPROVED) return null;
   const wasApproved = previous.status === LEAVE_STATUS.APPROVED;
+  const revokePatch = {
+    status: LEAVE_STATUS.PENDING,
+    decidedAt: null,
+    decidedBy: null,
+    reviewNote: null,
+    reviewLog: [...leaveReviewLog(previous), { type: LEAVE_STATUS.PENDING, by: (opts && opts.byName) || null, time: new Date().toISOString(), note: null }]
+  };
   const updated = {
     ...previous,
-    status: LEAVE_STATUS.PENDING,
-    decidedAt: null
+    ...revokePatch
   };
   const batch = db.batch();
-  if (remove) batch.delete(db.collection(COL.LEAVES).doc(id));else batch.update(db.collection(COL.LEAVES).doc(id), {
-    status: LEAVE_STATUS.PENDING,
-    decidedAt: null
-  });
+  if (remove) batch.delete(db.collection(COL.LEAVES).doc(id));else batch.update(db.collection(COL.LEAVES).doc(id), revokePatch);
   let ops = 1;
   const izinSchedules = store.schedules.filter(sc => sc.leaveId === id && sc.type === SCHEDULE_TYPE.IZIN);
   const restored = new Map();
@@ -6445,7 +6462,7 @@ const I18N_DICTS = { en: {
 "Total laporan kejadian":"Total incident reports","Laporan baru":"New reports","Sedang diproses":"In progress","Darurat aktif":"Active emergencies","Tingkat selesai":"Completion rate","belum ditangani":"not yet handled","Semua laporan":"All reports","Per kategori":"By category","Laporan untuk ditinjau":"Reports to review","Tinjau":"Review","Darurat & belum selesai":"Emergency & unresolved","Kuartal":"Quarter","Dari laporan masuk sampai selesai · sesuai area dashboard":"From report received to resolved · per dashboard area","Belum ada laporan kejadian yang masuk.":"No incident reports received yet.","Belum ada laporan pada periode ini.":"No reports in this period.","Tidak ada laporan kejadian pada periode ini.":"No incident reports in this period.","Tidak ada laporan kejadian yang perlu ditinjau.":"No incident reports need review.","Buka halaman Laporan Kejadian":"Open Incident Reports page","Buka menu Laporan Kejadian":"Open Incident Reports menu","Total Karyawan":"Total Employees","Hadir Hari Ini":"Present Today","Terlambat Hari Ini":"Late Today","Piket Malam Hari Ini":"Night Duty Today","Alpa Bulan Ini":"Absent This Month","Analitik Kehadiran":"Attendance Analytics","Presensi & Patroli Tim":"Team Attendance & Patrol","Aktivitas Terkini":"Recent Activity","Tambah Pengguna":"Add User","Tambah Anggota":"Add Member","Durasi lembur":"Overtime duration","Hari & tanggal":"Day & date","Diajukan":"Submitted","Diinput":"Entered","Lama proses":"Processing time","Keputusan":"Decision","Diinput oleh admin":"Entered by admin","Menunggu persetujuan admin":"Awaiting admin approval","selesai keesokan harinya":"ends the next day","Tidak ada foto dilampirkan.":"No photos attached.","Memuat foto…":"Loading photos…","Cari nama karyawan…":"Search employee name…","Reset filter":"Reset filter","Rekap PDF":"PDF Recap","Excel":"Excel","Unduh Excel":"Download Excel","Unduh PDF":"Download PDF","Cetak PDF":"Print PDF","Feed Laporan Kejadian":"Incident Report Feed","Lihat semua laporan →":"View all reports →","Lihat peta lengkap →":"View full map →","Statistik & Skor Tim":"Team Statistics & Score","Papan Peringkat":"Leaderboard","Papan Peringkat Tim":"Team Leaderboard","Rata-rata Skor":"Average Score","Skor Tertinggi":"Highest Score","Rasio Kehadiran":"Attendance Ratio","Kehadiran":"Attendance","Penilaian Tim":"Team Scoring","Belum ada data karyawan.":"No employee data yet.",
 "Mulai Patroli":"Start Patrol","Selesai Patroli":"End Patrol","Patroli Aktif":"Active Patrol","Belum Ada Patroli Aktif":"No Active Patrol","Sedang patroli":"On patrol","Sedang Patroli":"On Patrol","Patroli selesai":"Patrol finished","Patroli sedang berjalan":"Patrol in progress","Belum ada patroli berjalan":"No patrol in progress","Peta Live Patroli":"Live Patrol Map","Petugas Sedang Patroli":"Officers on Patrol","Daftar Checkpoint":"Checkpoint List","Checklist Checkpoint":"Checkpoint Checklist","Dikunjungi":"Visited","Mode Piket Malam":"Night Duty Mode","Mengambil lokasi…":"Getting location…","Satelit":"Satellite","Peta":"Map","Perbesar":"Zoom in","Perkecil":"Zoom out","Live":"Live","Update real-time":"Real-time update","Akhiri Paksa":"Force End","Checkpoint":"Checkpoint","Rekap Checkpoint (CP)":"Checkpoint (CP) Recap",
 "Lapor Kejadian":"Report Incident","Laporan Kejadian":"Incident Reports","Laporan Kejadian Saya":"My Incident Reports","Laporan Kejadian Tim":"Team Incident Reports","Kirim Laporan":"Submit Report","Judul":"Title","Kategori":"Category","Prioritas":"Priority","Rendah":"Low","Sedang":"Medium","Tinggi":"High","Darurat":"Emergency","Lainnya":"Other","Kronologi":"Chronology","Pelapor":"Reporter","Foto Kejadian":"Incident Photo","Tandai sebagai Darurat":"Mark as Emergency","Admin akan mendapat notifikasi prioritas.":"Admins will receive a priority notification.","Tandai Diproses":"Mark In Progress","Update Progres":"Update Progress","Selesaikan":"Complete","Simpan Update":"Save Update","Riwayat Penanganan":"Handling History","Detail Laporan Kejadian":"Incident Report Details","Laporan kejadian berhasil dikirim ke admin.":"Incident report sent to admin.","Hapus Laporan":"Delete Report","Lihat Detail":"View Details","Tanggal terbaru":"Newest date","Tanggal terlama":"Oldest date","Urutkan":"Sort",
-"Ajukan Izin/Cuti":"Request Leave","Dari tanggal":"From date","Sampai tanggal":"To date","Alasan":"Reason","Kirim Pengajuan":"Submit Request","Anda belum pernah mengajukan izin/cuti.":"You have not requested any leave yet.","Alasan izin/cuti wajib diisi.":"Leave reason is required.","Pengajuan Izin/Cuti":"Leave Requests","Setujui":"Approve","Tolak":"Reject","Batalkan Persetujuan":"Cancel Approval","Hapus pengajuan":"Delete request","Lampiran":"Attachment","Lampiran (opsional)":"Attachment (optional)","Tidak ada pengajuan pada kategori ini.":"No requests in this category.",
+"Ajukan Izin/Cuti":"Request Leave","Dari tanggal":"From date","Sampai tanggal":"To date","Alasan":"Reason","Kirim Pengajuan":"Submit Request","Anda belum pernah mengajukan izin/cuti.":"You have not requested any leave yet.","Detail Izin/Cuti":"Leave Details","Durasi izin/cuti":"Leave duration","Total izin/cuti disetujui":"Total approved leave","Lihat riwayat":"View history","Batalkan pengajuan izin/cuti ini?":"Cancel this leave request?","Belum ada pengajuan izin/cuti pada bulan dan kategori ini.":"No leave requests for this month and category.","Ajukan izin atau cuti, pantau persetujuannya, dan lihat riwayatnya.":"Request leave, track its approval, and see its history.","Alasan izin/cuti wajib diisi.":"Leave reason is required.","Pengajuan Izin/Cuti":"Leave Requests","Setujui":"Approve","Tolak":"Reject","Batalkan Persetujuan":"Cancel Approval","Hapus pengajuan":"Delete request","Lampiran":"Attachment","Lampiran (opsional)":"Attachment (optional)","Tidak ada pengajuan pada kategori ini.":"No requests in this category.",
 "Input Lembur":"Add Overtime","Input Lembur Karyawan":"Add Employee Overtime","Kirim Lembur":"Submit Overtime","Simpan Lembur":"Save Overtime","Tanggal lembur":"Overtime date","Jam mulai":"Start time","Jam selesai":"End time","Keterangan pekerjaan":"Work description","Foto Pekerjaan":"Work Photo","Detail Lembur":"Overtime Details","Catat jam lembur kamu dan pantau persetujuannya.":"Log your overtime hours and track their approval.","Total lembur disetujui":"Total approved overtime","Menunggu persetujuan":"Awaiting approval","Belum ada data lembur di bulan ini.":"No overtime data this month.","Lembur Karyawan":"Employee Overtime","Rekap per Karyawan":"Summary per Employee","Batalkan pengajuan":"Cancel request","Batalkan pengajuan lembur ini?":"Cancel this overtime request?","Pengajuan lembur ditolak: Anda memiliki jadwal Piket Malam pada tanggal tersebut. Karyawan dengan jadwal Piket Malam tidak dapat mengajukan lembur di tanggal yang sama.":"Overtime request rejected: you are scheduled for Night Duty on that date. Employees with a Night Duty schedule cannot request overtime on the same date.","Ada jadwal Piket Malam pada tanggal ini. Lembur tidak dapat diajukan di tanggal yang sama.":"There is a Night Duty schedule on this date. Overtime cannot be requested on the same date.","Tanggal lembur hanya boleh dari 31 hari lalu sampai hari ini.":"Overtime date must be within the last 31 days up to today.","Durasi lembur minimal 15 menit.":"Minimum overtime duration is 15 minutes.","Durasi lembur maksimal 16 jam per input.":"Maximum overtime duration is 16 hours per entry.","Keterangan pekerjaan wajib diisi.":"Work description is required.","Foto pekerjaan wajib dilampirkan (minimal 1).":"A work photo is required (at least 1).","Tanggal lembur wajib diisi.":"Overtime date is required.","Jam mulai dan jam selesai wajib diisi.":"Start and end times are required.","Tinjau Lembur":"Review Overtime","Tinjau & Putuskan":"Review & Decide","Riwayat peninjauan":"Review history","Catatan peninjauan (wajib jika ditolak)":"Review note (required if rejected)","Alasan penolakan wajib diisi.":"A rejection reason is required.","Tanpa foto bukti":"No photo evidence","Durasi > 8 jam":"Duration > 8 hours","Lewat tengah malam":"Past midnight","Diinput admin":"Entered by admin",
 "Jadwal Saya":"My Schedule","Jadwal Bulan Ini":"This Month's Schedule","Jadwal hari ini":"Today's schedule","Jadwal Masuk":"In Schedule","Jadwal Piket Malam":"Night Duty Schedule","Jadwal Standby / Libur":"Standby / Off Schedule","Grid Jadwal Bulanan":"Monthly Schedule Grid","Jadwal Hari Ini":"Today's Schedule","Belum dijadwalkan":"Not scheduled","Tidak ada karyawan yang cocok dengan filter.":"No employees match the filters.","Semua Area":"All Areas","Urutan":"Sort","Area":"Area","Jenis":"Type","Semua Laporan":"All Reports","Darurat":"Emergency","Biasa":"Regular","Urutan Awal":"Default Order","Nama A-Z":"Name A-Z","Nama Z-A":"Name Z-A","Jadwal & Presensi Hari Ini":"Today's Schedule & Attendance","Import Jadwal dari Excel":"Import Schedule from Excel","Unduh Template":"Download Template","Belum ada jadwal untuk hari ini.":"No schedule for today.","Jadwal belum diinput admin untuk bulan ini.":"Admin has not entered the schedule for this month.",
 "Edit Profil":"Edit Profile","Nama lengkap":"Full name","Nomor HP":"Phone number","Alamat":"Address","Simpan Perubahan":"Save Changes","Simpan":"Save","Menyimpan…":"Saving…","Ubah Kata Sandi":"Change Password","Kata sandi saat ini":"Current password","Kata sandi baru":"New password","Konfirmasi kata sandi baru":"Confirm new password","Kata sandi":"Password","Profil berhasil diperbarui.":"Profile updated successfully.","Kata sandi berhasil diubah.":"Password changed successfully.","Informasi akun dan kepegawaian Anda.":"Your account and employment information.",
@@ -11917,26 +11934,113 @@ function LeaveAttachmentField({
     onClose: () => setViewing(false)
   }));
 }
-function LeaveRequestModal({
-  user,
-  onClose,
-  onSaved
-}) {
+/* ===== IZIN / CUTI (KARYAWAN) — tampilan sama seperti Lembur: form ringkas, ringkasan bulanan, kartu, detail + riwayat ===== */
+// Nomor referensi tampilan (tidak disimpan): <AWALAN AREA>-IZN-<YYYYMMDD mulai>-<4 karakter id>
+function leaveRefNo(lv) {
+  const u = getUsers().find(x => x.id === lv.userId);
+  const d = String(lv.startDate || "").replace(/-/g, "");
+  const tail = String(lv.id || "").replace(/[^a-z0-9]/gi, "").slice(-4).toUpperCase();
+  return kejadianTicketPrefix(u) + "-IZN-" + d + "-" + tail;
+}
+function leaveWeekdayCount(lv) {
+  return eachWeekdayInRange(lv.startDate, lv.endDate).length;
+}
+function leaveWeekdaysInMonth(lv, month) {
+  return eachWeekdayInRange(lv.startDate, lv.endDate).filter(d => d.startsWith(month)).length;
+}
+function LeaveReviewTimeline({ lv }) {
+  const h = React.createElement;
+  const first = { type: "diajukan", by: lv.userName, time: lv.createdAt };
+  const rows = [first, ...leaveReviewLog(lv)].filter(r => r.time);
+  const TITLE = { diajukan: "Diajukan oleh ", approved: "Disetujui oleh ", rejected: "Ditolak oleh ", pending: "Dikembalikan ke Menunggu oleh " };
+  const DOT = { diajukan: "var(--accent-700)", approved: "var(--green)", rejected: "var(--red)", pending: "var(--amber)" };
+  return h("div", { style: { marginTop: 10, background: "var(--slate-mist)", borderRadius: 10, padding: "10px 12px", display: "flex", flexDirection: "column", gap: 10 } },
+    rows.map((r, i) => h("div", { key: i, style: { paddingLeft: 10, borderLeft: "2px solid " + (DOT[r.type] || "rgba(0,0,0,.12)") } },
+      h("p", { style: { fontSize: 12, fontWeight: 600, color: "var(--navy-900)" } }, (TITLE[r.type] || "Update oleh ") + (r.by || "admin") + " \u00b7 " + detailDateTime(r.time)),
+      r.note ? h("p", { style: { fontSize: 13, color: "var(--t-muted)", marginTop: 2, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, r.note) : null)));
+}
+function LeaveDetailModal({ lv, onClose }) {
+  const h = React.createElement;
+  const [zoom, setZoom] = useState(false);
+  const isImg = !!(lv.attachmentData && lv.attachmentType && lv.attachmentType.startsWith("image/"));
+  const wd = leaveWeekdayCount(lv), cal = leaveDaysCount(lv);
+  const decisionLabel = lv.status === LEAVE_STATUS.REJECTED ? "Ditolak" : "Disetujui";
+  const chip = { fontSize: 10, fontWeight: 600, padding: "2px 8px", borderRadius: 999, background: "var(--slate-mist)", color: "var(--navy-700)" };
+  return h(React.Fragment, null,
+    h(DetailShell, { title: "Detail Izin/Cuti", subtitle: leaveRefNo(lv), onClose },
+      h("div", { style: { marginTop: 14 } },
+        h("p", { style: { fontSize: 16, fontWeight: 700, color: "var(--navy-900)", overflowWrap: "anywhere" } }, String(lv.reason || "").split("\n")[0].slice(0, 90) || "Izin/Cuti"),
+        h("div", { className: "flex", style: { gap: 6, flexWrap: "wrap", marginTop: 6 } },
+          h("span", { style: chip }, "Izin/Cuti"),
+          lv.attachmentData && h("span", { style: chip }, "Ada lampiran")),
+        h("div", { className: "flex", style: { alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" } },
+          h(LeaveStatusBadge, { status: lv.status }))),
+      h("div", { className: "flex", style: { alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginTop: 12, padding: "12px 14px", borderRadius: 12, background: "var(--slate-mist)" } },
+        h("div", null,
+          h("p", { style: { fontSize: 11, color: "var(--t-faint)" } }, "Durasi izin/cuti"),
+          h("p", { style: { fontSize: 20, fontWeight: 700, color: "var(--accent-700)" } }, wd + " hari kerja"),
+          cal !== wd && h("p", { style: { fontSize: 11, color: "var(--t-faint)" } }, cal + " hari kalender")),
+        h("div", { style: { textAlign: "right" } },
+          h("p", { style: { fontSize: 11, color: "var(--t-faint)" } }, "Tanggal"),
+          h("p", { style: { fontSize: 16, fontWeight: 700, color: "var(--navy-900)" } }, leaveRangeText(lv)))),
+      h("div", { style: { marginTop: 10 } },
+        h(DetailRow, { label: "Karyawan" }, lv.userName || "-"),
+        h(DetailRow, { label: "Mulai" }, formatDateID(lv.startDate)),
+        h(DetailRow, { label: "Selesai" }, formatDateID(lv.endDate)),
+        h(DetailRow, { label: "Diajukan" }, detailDateTime(lv.createdAt)),
+        lv.status === LEAVE_STATUS.PENDING ? h(DetailRow, { label: "Keputusan" }, "Menunggu persetujuan admin") : h(DetailRow, { label: decisionLabel }, detailDateTime(lv.decidedAt) + (lv.decidedBy ? " \u00b7 " + lv.decidedBy : "")),
+        lv.status === LEAVE_STATUS.APPROVED && lv.decidedAt && lv.createdAt && h(DetailRow, { label: "Lama proses" }, detailDurationText(new Date(lv.decidedAt) - new Date(lv.createdAt)))),
+      h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)", marginTop: 16 } }, "Alasan"),
+      h("p", { style: { fontSize: 14, color: "var(--navy-900)", marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, lv.reason || "-"),
+      h("div", { style: { marginTop: 16 } },
+        h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)", marginBottom: 6 } }, "Lampiran"),
+        !lv.attachmentData ? h("p", { style: { fontSize: 13, color: "var(--t-faint)" } }, "Tidak ada lampiran.") : isImg ? h("img", { src: lv.attachmentData, alt: lv.attachmentName || "Lampiran", title: "Ketuk untuk memperbesar", onClick: () => setZoom(true), style: { width: "100%", borderRadius: 12, cursor: "zoom-in", display: "block" } }) : h(LeaveAttachmentChip, { leave: lv })),
+      h("div", { style: { marginTop: 16 } },
+        h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)" } }, "Riwayat peninjauan"),
+        h(LeaveReviewTimeline, { lv }))),
+    zoom && h(LeaveAttachmentViewer, { data: lv.attachmentData, name: lv.attachmentName, type: lv.attachmentType, onClose: () => setZoom(false) }));
+}
+function LeaveHistoryCard({ lv, busy, onRemove }) {
+  const h = React.createElement;
+  const [showDetail, setShowDetail] = useState(false);
+  const wd = leaveWeekdayCount(lv);
+  const subText = "Diajukan " + formatDateShortID(String(lv.createdAt || "").slice(0, 10)) + " \u00b7 " + wd + " hari kerja" + (lv.attachmentData ? " \u00b7 ada lampiran" : "");
+  const linkBtn = (label, onClick, color) => h("button", { type: "button", disabled: busy, onClick, style: { background: "none", border: "none", color: color || "var(--red)", fontSize: 12, fontWeight: 600, cursor: "pointer", padding: 0 } }, label);
+  const last = leaveReviewLog(lv).slice(-1)[0];
+  return h("div", { className: "card", style: { padding: 16 } },
+    h("div", { className: "flex", style: { alignItems: "flex-start", justifyContent: "space-between", gap: 12 } },
+      h("div", {
+        className: "flex", role: "button", tabIndex: 0, title: "Lihat detail izin/cuti",
+        onClick: () => setShowDetail(true),
+        onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setShowDetail(true); } },
+        style: { gap: 12, alignItems: "center", cursor: "pointer", flex: 1, minWidth: 0 }
+      },
+        h(LeaveThumb, { leave: lv, size: 44 }),
+        h("div", { style: { minWidth: 0 } },
+          h("p", { style: { fontWeight: 600, color: "var(--navy-900)", fontSize: 14, overflowWrap: "anywhere" } }, leaveRangeText(lv)),
+          h("p", { style: { fontSize: 12, color: "var(--t-faint)" } }, subText))),
+      h(LeaveStatusBadge, { status: lv.status })),
+    h("p", { style: { fontSize: 13, color: "var(--t-muted)", marginTop: 10, whiteSpace: "normal", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere" } }, lv.reason),
+    last && lv.status !== LEAVE_STATUS.PENDING && h("p", { style: { fontSize: 12, color: "var(--t-faint)", marginTop: 6, overflowWrap: "anywhere" } },
+      (lv.status === LEAVE_STATUS.APPROVED ? "Disetujui" : "Ditolak") + (last.by ? " oleh " + last.by : "") + (last.time ? " \u00b7 " + timeAgoShortID(last.time) : "") + (last.note ? " \u2014 " + last.note : "")),
+    showDetail && h(ModalGuard, { onClose: () => setShowDetail(false) }, h(LeaveDetailModal, { lv, onClose: () => setShowDetail(false) })),
+    h("div", { className: "flex", style: { gap: 14, marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line)", alignItems: "center", flexWrap: "wrap" } },
+      linkBtn("Lihat riwayat", () => setShowDetail(true), "var(--accent-700)"),
+      lv.status === LEAVE_STATUS.PENDING && linkBtn("Batalkan pengajuan", onRemove)));
+}
+function LeaveRequestModal({ user, onClose, onSaved }) {
+  const h = React.createElement;
   const todayStr = todayDateStrWITA(getTrustedNow());
-  const [form, setForm] = useState({
-    startDate: todayStr,
-    endDate: todayStr,
-    reason: ""
-  });
+  const [form, setForm] = useState({ startDate: todayStr, endDate: todayStr, reason: "" });
   const [attachment, setAttachment] = useState(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const rangeOk = form.startDate && form.endDate && form.endDate >= form.startDate;
+  const wd = rangeOk ? eachWeekdayInRange(form.startDate, form.endDate).length : 0;
+  const cal = rangeOk ? leaveDaysCount(form) : 0;
   function update(field, value) {
     setForm(f => {
-      const next = {
-        ...f,
-        [field]: value
-      };
+      const next = { ...f, [field]: value };
       if (field === "startDate" && next.endDate < value) next.endDate = value;
       return next;
     });
@@ -11944,8 +12048,11 @@ function LeaveRequestModal({
   }
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!form.reason.trim()) return setError("Alasan izin/cuti wajib diisi.");
+    if (!form.startDate || !form.endDate) return setError("Tanggal mulai dan tanggal selesai wajib diisi.");
     if (form.endDate < form.startDate) return setError("Tanggal selesai tidak boleh sebelum tanggal mulai.");
+    if (!form.reason.trim()) return setError("Alasan izin/cuti wajib diisi.");
+    const clash = getLeaveRequestsByUser(user.id).find(l => l.status !== LEAVE_STATUS.REJECTED && form.startDate <= l.endDate && l.startDate <= form.endDate);
+    if (clash) return setError("Bentrok dengan pengajuan izin/cuti yang sudah ada (" + leaveRangeText(clash) + ").");
     setSaving(true);
     setError("");
     try {
@@ -11966,209 +12073,84 @@ function LeaveRequestModal({
       setSaving(false);
     }
   }
-  return /*#__PURE__*/React.createElement("div", {
-    className: "modal-backdrop",
-    onClick: onClose
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "modal-box fade-up",
-    style: {
-      maxWidth: 460
-    },
-    onClick: e => e.stopPropagation()
-  }, /*#__PURE__*/React.createElement("form", {
-    onSubmit: handleSubmit
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "flex form-head",
-    style: {
-      alignItems: "center",
-      justifyContent: "space-between",
-      padding: "18px 20px",
-      borderBottom: "1px solid var(--line)"
-    }
-  }, /*#__PURE__*/React.createElement("h3", {
-    style: {
-      fontSize: 16,
-      fontWeight: 700,
-      color: "var(--navy-900)"
-    }
-  }, "Ajukan Izin/Cuti"), /*#__PURE__*/React.createElement("button", {
-    type: "button",
-    onClick: onClose,
-    "aria-label": "Tutup",
-    style: {
-      color: "var(--t-faint)",
-      padding: 4
-    }
-  }, /*#__PURE__*/React.createElement(Icon, {
-    name: "x",
-    size: 20
-  }))), /*#__PURE__*/React.createElement("div", {
-    className: "form-body",
-    style: {
-      padding: 20,
-      display: "flex",
-      flexDirection: "column",
-      gap: 14
-    }
-  }, error && /*#__PURE__*/React.createElement("div", {
-    style: {
-      background: "var(--red-soft)",
-      color: "var(--red)",
-      fontSize: 13,
-      padding: "10px 14px",
-      borderRadius: 10
-    }
-  }, error), /*#__PURE__*/React.createElement("div", {
-    className: "grid-2"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "label"
-  }, "Dari tanggal"), /*#__PURE__*/React.createElement("input", {
-    className: "input",
-    type: "date",
-    value: form.startDate,
-    min: todayStr,
-    onChange: e => update("startDate", e.target.value)
-  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "label"
-  }, "Sampai tanggal"), /*#__PURE__*/React.createElement("input", {
-    className: "input",
-    type: "date",
-    value: form.endDate,
-    min: form.startDate,
-    onChange: e => update("endDate", e.target.value)
-  }))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "label"
-  }, "Alasan"), /*#__PURE__*/React.createElement("textarea", {
-    className: "input",
-    rows: 4,
-    value: form.reason,
-    onChange: e => update("reason", e.target.value),
-    placeholder: "mis. sakit, acara keluarga, urusan mendesak…",
-    maxLength: 300,
-    style: {
-      resize: "vertical",
-      fontFamily: "inherit"
-    },
-    autoFocus: true
-  })), /*#__PURE__*/React.createElement(LeaveAttachmentField, {
-    attachment: attachment,
-    onChange: setAttachment,
-    disabled: saving
-  }), /*#__PURE__*/React.createElement("p", {
-    style: {
-      fontSize: 11,
-      color: "var(--t-faint)"
-    }
-  }, /*#__PURE__*/React.createElement(Icon, {
-    name: "calendar-plus",
-    size: 12,
-    style: {
-      verticalAlign: -2
-    }
-  }), " Sabtu & Minggu dalam rentang tanggal tidak dihitung sebagai hari izin.")), /*#__PURE__*/React.createElement("div", {
-    className: "flex form-foot",
-    style: {
-      gap: 10,
-      padding: "16px 20px",
-      borderTop: "1px solid var(--line)"
-    }
-  }, /*#__PURE__*/React.createElement(Button, {
-    type: "button",
-    variant: "outline",
-    onClick: onClose,
-    style: {
-      flex: 1
-    }
-  }, "Batal"), /*#__PURE__*/React.createElement(Button, {
-    type: "submit",
-    variant: "primary",
-    disabled: saving,
-    style: {
-      flex: 1
-    }
-  }, saving ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Icon, {
-    name: "loader-2",
-    size: 15,
-    className: "spin"
-  }), " Mengirim…") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Icon, {
-    name: "send",
-    size: 15
-  }), " Kirim Pengajuan"))))));
+  return h("div", { className: "modal-backdrop", onClick: onClose },
+    h("div", { className: "modal-box compact-form fade-up", style: { maxWidth: 440 }, onClick: e => e.stopPropagation() },
+      h("form", { onSubmit: handleSubmit },
+        h("div", { className: "flex form-head", style: { alignItems: "center", justifyContent: "space-between", padding: "18px 20px", borderBottom: "1px solid var(--line)" } },
+          h("h3", { style: { fontSize: 16, fontWeight: 700, color: "var(--navy-900)" } }, "Ajukan Izin/Cuti"),
+          h("button", { type: "button", onClick: onClose, "aria-label": "Tutup", style: { color: "var(--t-faint)", padding: 4 } }, h(Icon, { name: "x", size: 20 }))),
+        h("div", { className: "form-body", style: { padding: 20, display: "flex", flexDirection: "column", gap: 14 } },
+          error && h("div", { style: { background: "var(--red-soft)", color: "var(--red)", fontSize: 13, padding: "10px 14px", borderRadius: 10 } }, error),
+          h("div", { className: "grid-2" },
+            h("div", null,
+              h("label", { className: "label" }, "Dari tanggal"),
+              h("input", { className: "input", type: "date", value: form.startDate, min: todayStr, onChange: e => update("startDate", e.target.value) })),
+            h("div", null,
+              h("label", { className: "label" }, "Sampai tanggal"),
+              h("input", { className: "input", type: "date", value: form.endDate, min: form.startDate, onChange: e => update("endDate", e.target.value) }))),
+          h("p", { style: { fontSize: 13, fontWeight: 600, color: wd > 0 ? "var(--accent-700)" : "var(--t-faint)", marginTop: -4 } },
+            "Durasi: " + (rangeOk ? wd + " hari kerja" + (cal !== wd ? " (" + cal + " hari kalender)" : "") : "\u2014")),
+          h("div", null,
+            h("label", { className: "label" }, "Alasan"),
+            h("textarea", { className: "input", rows: 3, value: form.reason, onChange: e => update("reason", e.target.value), placeholder: "mis. sakit, acara keluarga, urusan mendesak\u2026", maxLength: 300, style: { resize: "none", fontFamily: "inherit" } })),
+          h(LeaveAttachmentField, { attachment, onChange: setAttachment, disabled: saving }),
+          h("p", { style: { fontSize: 11, color: "var(--t-faint)" } }, h(Icon, { name: "calendar-plus", size: 12, style: { verticalAlign: -2 } }), " Sabtu & Minggu dalam rentang tanggal tidak dihitung sebagai hari izin.")),
+        h("div", { className: "flex form-foot", style: { gap: 10, padding: "16px 20px", borderTop: "1px solid var(--line)" } },
+          h(Button, { type: "button", variant: "outline", onClick: onClose, style: { flex: 1 } }, "Batal"),
+          h(Button, { type: "submit", variant: "primary", disabled: saving, style: { flex: 1 } }, saving ? "Mengirim\u2026" : "Kirim Pengajuan")))));
 }
-function EmployeeLeavePage({
-  user
-}) {
+function EmployeeLeavePage({ user }) {
+  const h = React.createElement;
   const [showModal, setShowModal] = useState(false);
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [month, setMonth] = useState(todayDateStrWITA(getTrustedNow()).slice(0, 7));
+  const [statusTab, setStatusTab] = useState("all");
+  const [busyId, setBusyId] = useState(null);
+  const [error, setError] = useState("");
   useStoreSync();
-  const requests = useMemo(() => getLeaveRequestsByUser(user.id), [user.id, refreshTick]);
-  return /*#__PURE__*/React.createElement("div", {
-    className: "container-md"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "flex",
-    style: {
-      alignItems: "center",
-      justifyContent: "space-between",
-      marginBottom: 24,
-      gap: 12,
-      flexWrap: "wrap"
+  const all = getLeaveRequestsByUser(user.id);
+  const mine = all.filter(l => String(l.startDate).slice(0, 7) <= month && month <= String(l.endDate).slice(0, 7));
+  const shown = statusTab === "all" ? mine : mine.filter(l => l.status === statusTab);
+  const approvedDays = mine.filter(l => l.status === LEAVE_STATUS.APPROVED).reduce((a, l) => a + leaveWeekdaysInMonth(l, month), 0);
+  const pendingCount = mine.filter(l => l.status === LEAVE_STATUS.PENDING).length;
+  const rejectedCount = mine.filter(l => l.status === LEAVE_STATUS.REJECTED).length;
+  async function cancel(lv) {
+    if (!window.confirm("Batalkan pengajuan izin/cuti ini?")) return;
+    setBusyId(lv.id);
+    setError("");
+    try {
+      await deleteLeaveRequest(lv.id);
+    } catch (err) {
+      setError(err.message || "Gagal membatalkan pengajuan izin/cuti. Coba lagi.");
+    } finally {
+      setBusyId(null);
     }
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h1", {
-    style: {
-      fontSize: 20,
-      fontWeight: 700,
-      color: "var(--navy-900)"
-    }
-  }, "Izin / Cuti"), /*#__PURE__*/React.createElement("p", {
-    style: {
-      color: "var(--t-muted)",
-      fontSize: 14,
-      marginTop: 2
-    }
-  }, "Ajukan izin atau cuti dan pantau status persetujuannya.")), /*#__PURE__*/React.createElement(Button, {
-    variant: "primary",
-    onClick: () => setShowModal(true)
-  }, /*#__PURE__*/React.createElement(Icon, {
-    name: "calendar-plus",
-    size: 16
-  }), " Ajukan Izin/Cuti")), requests.length === 0 ? /*#__PURE__*/React.createElement("div", {
-    className: "card",
-    style: {
-      padding: 32,
-      textAlign: "center"
-    }
-  }, /*#__PURE__*/React.createElement(Icon, {
-    name: "calendar-plus",
-    size: 28,
-    style: {
-      color: "#cbd5e1",
-      margin: "0 auto 8px"
-    }
-  }), /*#__PURE__*/React.createElement("p", {
-    style: {
-      fontSize: 14,
-      color: "var(--t-muted)"
-    }
-  }, "Anda belum pernah mengajukan izin/cuti.")) : /*#__PURE__*/React.createElement("div", {
-    className: "leave-grid",
-    style: {
-      display: "flex",
-      flexDirection: "column",
-      gap: 12
-    }
-  }, requests.map(lv => /*#__PURE__*/React.createElement(LeaveRequestCard, {
-    key: lv.id,
-    lv: lv,
-    showName: false,
-    canEdit: false
-  }))), showModal && /*#__PURE__*/React.createElement(LeaveRequestModal, {
-    user: user,
-    onClose: () => setShowModal(false),
-    onSaved: () => {
-      setShowModal(false);
-      setRefreshTick(t => t + 1);
-    }
-  }));
+  }
+  const stat = (label, value, color) => h("div", { className: "card", style: { padding: 14, flex: 1, minWidth: 130 } },
+    h("p", { style: { fontSize: 12, color: "var(--t-faint)" } }, label),
+    h("p", { style: { fontSize: 18, fontWeight: 700, color: color || "var(--navy-900)", marginTop: 2 } }, value));
+  const TABS = [["all", "Semua", mine.length], [LEAVE_STATUS.PENDING, "Menunggu", pendingCount], [LEAVE_STATUS.APPROVED, "Disetujui", mine.filter(l => l.status === LEAVE_STATUS.APPROVED).length], [LEAVE_STATUS.REJECTED, "Ditolak", rejectedCount]];
+  return h("div", { className: "container-md" },
+    h("div", { className: "flex", style: { alignItems: "center", justifyContent: "space-between", marginBottom: 20, gap: 12, flexWrap: "wrap" } },
+      h("div", null,
+        h("h1", { style: { fontSize: 20, fontWeight: 700, color: "var(--navy-900)" } }, "Izin / Cuti"),
+        h("p", { style: { color: "var(--t-muted)", fontSize: 14, marginTop: 2 } }, "Ajukan izin atau cuti, pantau persetujuannya, dan lihat riwayatnya.")),
+      h("div", { className: "flex", style: { gap: 8, flexWrap: "wrap" } },
+        h(Button, { variant: "primary", onClick: () => setShowModal(true) }, h(Icon, { name: "plus", size: 16 }), " Ajukan Izin/Cuti"))),
+    error && h("div", { style: { marginBottom: 16, background: "var(--red-soft)", color: "var(--red)", fontSize: 13, padding: "10px 14px", borderRadius: 10 } }, error),
+    h("div", { className: "flex", style: { gap: 10, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 14 } },
+      h("div", null,
+        h("label", { className: "label" }, "Bulan"),
+        h("input", { className: "input", type: "month", value: month, onChange: e => e.target.value && setMonth(e.target.value), style: { maxWidth: 190 } }))),
+    h("div", { className: "flex", style: { gap: 10, flexWrap: "wrap", marginBottom: 14 } },
+      stat("Total izin/cuti disetujui", approvedDays + " hari kerja", "var(--accent-700)"),
+      stat("Menunggu persetujuan", pendingCount + " pengajuan")),
+    h("div", { className: "flex", style: { gap: 8, flexWrap: "wrap", marginBottom: 16 } },
+      TABS.map(([key, label, n]) => h("button", { key, type: "button", className: "chip " + (statusTab === key ? "chip-active" : "chip-inactive"), onClick: () => setStatusTab(key), style: { cursor: "pointer" } }, label + " \u00b7 " + n))),
+    shown.length === 0 ? h("div", { className: "card", style: { padding: 32, textAlign: "center" } },
+      h(Icon, { name: "calendar-days", size: 28, style: { color: "#cbd5e1", margin: "0 auto 8px" } }),
+      h("p", { style: { fontSize: 14, color: "var(--t-muted)" } }, all.length === 0 ? "Anda belum pernah mengajukan izin/cuti." : "Belum ada pengajuan izin/cuti pada bulan dan kategori ini.")) : h("div", { className: "leave-grid", style: { display: "flex", flexDirection: "column", gap: 12 } },
+      shown.map(lv => h(LeaveHistoryCard, { key: lv.id, lv, busy: busyId === lv.id, onRemove: () => cancel(lv) }))),
+    showModal && h(LeaveRequestModal, { user, onClose: () => setShowModal(false), onSaved: () => setShowModal(false) }));
 }
 
 /* ======================= HALAMAN PROFIL ======================= */
@@ -16345,6 +16327,9 @@ function LeaveRequestCard({
       _h(Button, { variant: "outline", size: "sm", disabled: busy, onClick: () => onDecide(LEAVE_STATUS.REJECTED) }, _h(Icon, { name: "x", size: 14 }), " Tolak")),
     expanded && lv.attachmentData && _h("div", { style: { padding: "8px 8px 4px" } },
       isImg ? _h("img", { src: lv.attachmentData, alt: lv.attachmentName || "Lampiran", title: "Ketuk untuk memperbesar", onClick: () => setViewing(true), style: { width: "100%", maxWidth: 360, maxHeight: 240, objectFit: "cover", borderRadius: 10, cursor: "zoom-in", display: "block" } }) : _h(LeaveAttachmentChip, { leave: lv })),
+    expanded && _h("div", { style: { padding: "8px 8px 4px" } },
+      _h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)" } }, "Riwayat peninjauan"),
+      _h(LeaveReviewTimeline, { lv })),
     viewing && _h(LeaveAttachmentViewer, { data: lv.attachmentData, name: lv.attachmentName, type: lv.attachmentType, onClose: () => setViewing(false) }),
     (canDecide || canEdit) && expanded && _h("div", { className: "flex", style: { gap: 12, margin: "8px 8px 4px", paddingTop: 10, borderTop: "1px solid var(--line)", alignItems: "center", flexWrap: "wrap" } },
       lv.status === LEAVE_STATUS.APPROVED && canDecide && _h(Button, { variant: "outline", size: "sm", disabled: busy, onClick: onRevoke }, " Batalkan Persetujuan"),
@@ -16372,11 +16357,11 @@ function LeaveRequestsPage({
   const filtered = sortLeaveRequests(byAtt, sortMode);
   const pendingCount = allRequests.filter(l => l.status === LEAVE_STATUS.PENDING).length;
   const areaCounts = countPendingByArea(getLeaveRequests().filter(l => inNotifScope(l.userId, user)));
-  async function decide(id, decision) {
+  async function decide(id, decision, note) {
     setBusyId(id);
     setError("");
     try {
-      await decideLeaveRequest(id, decision);
+      await decideLeaveRequest(id, decision, user && user.name, note);
       setRefreshKey(k => k + 1);
       if (onChanged) onChanged();
     } catch (err) {
@@ -16405,7 +16390,7 @@ function LeaveRequestsPage({
     setBusyId(id);
     setError("");
     try {
-      await revokeLeaveApproval(id);
+      await revokeLeaveApproval(id, { byName: user && user.name });
       setRefreshKey(k => k + 1);
       if (onChanged) onChanged();
     } catch (err) {
@@ -23584,7 +23569,8 @@ function DesktopTopbar({
   emergencyCount = 0,
   notifCount = 0,
   notifItems = [],
-  showBell = false
+  showBell = false,
+  onBellOpen = null
 }) {
   const h = React.createElement;
   const [bellOpen, setBellOpen] = useState(false);
@@ -23662,7 +23648,7 @@ function DesktopTopbar({
           "aria-label": "Notifikasi",
           "aria-haspopup": "menu",
           "aria-expanded": bellOpen,
-          onClick: () => setBellOpen(v => !v)
+          onClick: () => { if (!bellOpen && onBellOpen) onBellOpen(); setBellOpen(v => !v); }
         }, h(Icon, { name: "bell", size: 18 }), notifCount > 0 && h("span", { className: "tb-badge" }, notifCount)),
         bellOpen && h("div", { className: "tb-pop tb-menu tb-notif", role: "menu" },
           h("p", { className: "tb-notif-head" }, "Notifikasi"),
@@ -23731,21 +23717,72 @@ function App() {
     if (!canAccessAdminPanel(user)) return 0;
     return getKejadianReports().filter(k => k.darurat && k.status !== KEJADIAN_STATUS.SELESAI && inNotifScope(k.userId, user)).length;
   }, [user, page, store.kejadian, store.settings, store.users]);
-  // Daftar notifikasi lonceng (khusus admin): laporan darurat aktif + pengajuan lembur menunggu
-  const notifItems = useMemo(() => {
-    if (!canAccessAdminPanel(user)) return [];
-    const dar = getKejadianReports().filter(k => k.darurat && k.status !== KEJADIAN_STATUS.SELESAI && inNotifScope(k.userId, user)).slice(0, 10).map(k => ({
-      key: "d-" + k.id, page: "kejadian", tone: "red", icon: "siren",
-      title: "Laporan darurat · " + (k.userName || "-"), sub: k.note || "Laporan darurat aktif"
-    }));
-    const lem = getOvertimes().filter(o => o.status === LEAVE_STATUS.PENDING && inNotifScope(o.userId, user)).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 10).map(o => ({
-      key: "o-" + o.id, page: "overtime", tone: "blue", icon: "timer",
+  // Daftar notifikasi lonceng (khusus admin): SEMUA pemberitahuan masuk di sini —
+  // laporan darurat aktif, laporan kejadian baru, pengajuan izin/cuti menunggu & pengajuan lembur menunggu.
+  // Darurat selalu di atas; sisanya diurutkan dari yang terbaru.
+  const notifData = useMemo(() => {
+    if (!canAccessAdminPanel(user)) return { items: [], total: 0 };
+    const byTimeDesc = (a, b) => String(b.time || "").localeCompare(String(a.time || ""));
+    const ago = t => t ? " · " + timeAgoShortID(t) : "";
+    const dar = getKejadianReports().filter(k => k.darurat && k.status !== KEJADIAN_STATUS.SELESAI && inNotifScope(k.userId, user)).map(k => ({
+      key: "d-" + k.id, page: "kejadian", tone: "red", icon: "siren", time: k.createdAt,
+      title: "Laporan darurat · " + (k.userName || "-"), sub: (k.note || "Laporan darurat aktif")
+    })).sort(byTimeDesc);
+    const seen = getKejadianSeen();
+    const kej = getKejadianReports().filter(k => !k.darurat && k.status === KEJADIAN_STATUS.BARU && !seen.includes(k.id) && inNotifScope(k.userId, user)).map(k => ({
+      key: "k-" + k.id, page: "kejadian", tone: "blue", icon: "siren", time: k.createdAt,
+      title: "Laporan kejadian baru · " + (k.userName || "-"), sub: (k.title || k.note || "Laporan kejadian baru") + ago(k.createdAt)
+    })).sort(byTimeDesc);
+    const izn = getLeaveRequests().filter(l => l.status === LEAVE_STATUS.PENDING && inNotifScope(l.userId, user)).map(l => ({
+      key: "l-" + l.id, page: "leaves", tone: "blue", icon: "calendar-clock", time: l.createdAt,
+      title: "Izin/Cuti menunggu · " + (l.userName || "-"),
+      sub: leaveRangeText(l) + " · " + leaveDaysCount(l) + " hari" + ago(l.createdAt)
+    })).sort(byTimeDesc);
+    const lem = getOvertimes().filter(o => o.status === LEAVE_STATUS.PENDING && inNotifScope(o.userId, user)).map(o => ({
+      key: "o-" + o.id, page: "overtime", tone: "blue", icon: "timer", time: o.createdAt,
       title: "Lembur menunggu · " + (o.userName || "-"),
       sub: formatDateShortID(o.date) + " · " + o.startTime + "–" + o.endTime + " · " + formatOvertimeDuration(o.minutes || 0)
+    })).sort(byTimeDesc);
+    const rest = [...kej, ...izn, ...lem].sort(byTimeDesc);
+    return { items: [...dar, ...rest].slice(0, 50), total: dar.length + rest.length };
+  }, [user, page, store.kejadian, store.leaves, store.overtimes, store.settings, store.users, kjSeenTick]);
+  const notifItems = notifData.items;
+  const notifCount = notifData.total;
+  // Notifikasi KARYAWAN: hasil keputusan admin atas izin/cuti & lembur miliknya (14 hari terakhir).
+  // Lencana hanya menghitung yang belum dilihat; membuka lonceng menandai semuanya sudah dilihat.
+  const [empSeenTick, setEmpSeenTick] = useState(0);
+  const empNotif = useMemo(() => {
+    if (!user || canAccessAdminPanel(user)) return { items: [], total: 0 };
+    let seen;
+    try { seen = new Set(JSON.parse(localStorage.getItem("emp_notif_seen_" + user.id) || "[]")); } catch (e) { seen = new Set(); }
+    const cutoff = Date.now() - 14 * 86400000;
+    const recent = x => x.status !== LEAVE_STATUS.PENDING && x.decidedAt && new Date(x.decidedAt).getTime() > cutoff;
+    const approved = x => x.status === LEAVE_STATUS.APPROVED;
+    const lastNote = log => { const l = log.slice(-1)[0]; return l && l.note ? " — " + l.note : ""; };
+    const izn = getLeaveRequestsByUser(user.id).filter(recent).map(l => ({
+      key: "l-" + l.id + "-" + l.decidedAt, page: "leave", time: l.decidedAt,
+      tone: approved(l) ? "green" : "red", icon: approved(l) ? "check" : "x",
+      title: "Izin/Cuti " + (approved(l) ? "disetujui" : "ditolak"),
+      sub: leaveRangeText(l) + (l.decidedBy ? " · oleh " + l.decidedBy : "") + lastNote(leaveReviewLog(l))
     }));
-    return [...dar, ...lem];
-  }, [user, page, store.kejadian, store.overtimes, store.settings, store.users]);
-  const notifCount = emergencyActiveCount + pendingOvertimeCount;
+    const lem = getOvertimesByUser(user.id).filter(recent).map(o => ({
+      key: "o-" + o.id + "-" + o.decidedAt, page: "overtime", time: o.decidedAt,
+      tone: approved(o) ? "green" : "red", icon: approved(o) ? "check" : "x",
+      title: "Lembur " + (approved(o) ? "disetujui" : "ditolak"),
+      sub: formatDateShortID(o.date) + " · " + o.startTime + "–" + o.endTime + (o.decidedBy ? " · oleh " + o.decidedBy : "") + lastNote(overtimeReviewLog(o))
+    }));
+    const items = [...izn, ...lem].sort((a, b) => String(b.time).localeCompare(String(a.time))).slice(0, 30);
+    return { items, total: items.filter(n => !seen.has(n.key)).length };
+  }, [user, store.leaves, store.overtimes, empSeenTick]);
+  function markEmpNotifSeen() {
+    if (!user) return;
+    try {
+      const k = "emp_notif_seen_" + user.id;
+      const prev = JSON.parse(localStorage.getItem(k) || "[]");
+      localStorage.setItem(k, JSON.stringify([...new Set([...prev, ...empNotif.items.map(n => n.key)])].slice(-300)));
+    } catch (e) {}
+    setEmpSeenTick(t => t + 1);
+  }
   const adminNav = useMemo(() => [{
     key: "home",
     label: "Dashboard",
@@ -23949,9 +23986,10 @@ function App() {
     onNavigate: setPage,
     onLogout: logout,
     emergencyCount: canViewAdmin ? emergencyActiveCount : 0,
-    notifCount: canViewAdmin ? notifCount : 0,
-    notifItems: canViewAdmin ? notifItems : [],
-    showBell: canViewAdmin
+    notifCount: canViewAdmin ? notifCount : empNotif.total,
+    notifItems: canViewAdmin ? notifItems : empNotif.items,
+    showBell: true,
+    onBellOpen: canViewAdmin ? null : markEmpNotifSeen
   }), renderPage()));
 }
 
