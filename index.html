@@ -678,6 +678,11 @@ html:not([data-theme="dark"]) .login-bg-pattern{background-image:none !important
 html:not([data-theme="dark"]) .login-glass-card{background:rgba(30,41,59,.92) !important; border-color:rgba(255,255,255,.18) !important; box-shadow:0 20px 50px rgba(15,23,42,.28) !important;}
 html:not([data-theme="dark"]) .login-glass-wrap::after{color:rgba(30,41,59,.65) !important;}
 .login-top-tools button{color:#fff !important; background:rgba(255,255,255,.2) !important; border:1px solid rgba(255,255,255,.4) !important;}
+/* Ikon di kolom login (user & mata): putih di tema gelap, abu gelap di tema terang supaya tetap terlihat di kolom yang terang */
+.login-field-ic, .login-field-ic svg{color:rgba(255,255,255,.85) !important; stroke:currentColor;}
+html:not([data-theme="dark"]) .login-field-ic, html:not([data-theme="dark"]) .login-field-ic svg{color:#475569 !important;}
+html:not([data-theme="dark"]) .login-glass-input::placeholder{color:#64748b;}
+html:not([data-theme="dark"]) .login-glass-input{color:#0f172a;}
 html:not([data-theme="dark"]) .login-top-tools button{color:#1e293b !important; background:rgba(30,41,59,.07) !important; border:1px solid rgba(30,41,59,.25) !important;}
 
 /* ===== Peta Live Patroli (tampilan baru) ===== */
@@ -10290,6 +10295,7 @@ function LoginPage() {
   }), /*#__PURE__*/React.createElement(Icon, {
     name: "user",
     size: 19,
+    className: "login-field-ic",
     style: {
       position: "absolute",
       right: 16,
@@ -10313,8 +10319,10 @@ function LoginPage() {
     type: "button",
     onClick: () => setShowPassword(s => !s),
     "aria-label": showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi",
+    className: "login-field-ic",
     style: {
       position: "absolute",
+      cursor: "pointer",
       right: 14,
       top: "50%",
       transform: "translateY(-50%)",
