@@ -695,6 +695,7 @@ html:not([data-theme="dark"]) .login-top-tools button{color:#1e293b !important; 
 .lpm-body{position:relative;}
 /* Dashboard: kartu peta melebar penuh (tanpa sudut/garis/bayangan ganda di dalam .card) & memanjang sampai teks "Lihat peta lengkap" */
 .card > .lpm{border-radius:0;border:0;box-shadow:none;width:100%;}
+.lpm .leaflet-tile-pane{filter:saturate(.88) brightness(1.02);}
 .lpm-trail-casing{filter:drop-shadow(0 0 2px rgba(0,0,0,.55));}
 .lpm-trail-core{filter:saturate(1.35) contrast(1.05);}
 .lpm-fill{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;}
@@ -7899,9 +7900,7 @@ function CheckpointMiniMap({ lat, lng, radius, height = 150 }) {
       if (containerRef.current._leaflet_id) return;
       window.__bc && window.__bc("peta (mini) dibuat");
       const map = window.L.map(containerRef.current, { zoomControl: false, attributionControl: false, dragging: true, scrollWheelZoom: false });
-      window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 19, attribution: "© OpenStreetMap contributors", subdomains: "abc",
-      }).addTo(map);
+      nitBaseTileLayer().addTo(map);
       map.setView([lat ?? -8.6, lng ?? 115.2], 15);
       mapRef.current = map;
     } catch (err) {
@@ -8048,11 +8047,7 @@ function PatrolMap({
       attributionControl: false,
       preferCanvas: true // render polyline/circle via Canvas, jauh lebih ringan saat zoom in/out drpd SVG DOM
     });
-    window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: "© OpenStreetMap contributors",
-      subdomains: "abc"
-    }).addTo(map);
+    nitBaseTileLayer().addTo(map);
     const initial = position || checkpoints.find(c => c.lat != null && c.lng != null) || {
       lat: -8.6,
       lng: 115.2
@@ -8322,6 +8317,14 @@ function getAreaFocusPoints(patrols, checkpoints, areaKey) {
   return pts;
 }
 // Ketebalan garis jejak mengikuti zoom: tipis saat peta diperkecil (supaya tidak menutupi peta), lebih tebal saat didekatkan.
+// Peta dasar bergaya navigasi modern (terang & bersih: jalan utama kekuningan, air biru muda, gedung abu-abu) — CARTO Voyager.
+function nitBaseTileLayer() {
+  return window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+    maxZoom: 20,
+    subdomains: "abcd",
+    attribution: "\u00a9 OpenStreetMap \u00a9 CARTO"
+  });
+}
 function trailWeightsForZoom(z) {
   if (z <= 10) return { core: 4, casing: 7 };
   if (z <= 12) return { core: 5, casing: 8.5 };
@@ -8334,6 +8337,7 @@ function AdminLivePatrolMap({
   height = 420,
   followUserId,
   trailsAll, // opsional: true/false = tampilkan jejak semua petugas (dikendalikan dari dropdown "Ikuti kamera ke")
+  resetSignal, // opsional: angka yang naik tiap kali dropdown memilih "Bebas"/"Semua jejak" -> pilihan petugas (solo) di peta dilepas
   onTrailsAllChange, // opsional: dipanggil saat tombol "Semua jejak" di legenda diklik
   areaKey, // opsional: id area terpilih ("all" = semua). Kalau berubah, kamera peta otomatis pindah ke area itu.
   onExpand, // opsional: kalau diisi, muncul tombol "layar penuh" di peta (dipakai Dashboard -> langsung buka menu Peta Live Patroli)
@@ -8367,12 +8371,25 @@ function AdminLivePatrolMap({
   const showAllRef = useRef(false);
   showAllRef.current = showAllTrails;
   // Ketuk nama petugas (legenda) / marker: hanya jejak petugas itu yang tampil. Ketuk lagi petugas yang sama -> semua jejak tampil kembali.
+  // soloId = petugas yang diketuk (hanya dia yang tampil). Terpisah dari "ikuti kamera" supaya mengikuti petugas tidak menyembunyikan petugas lain.
+  const [soloId, setSoloId] = useState(null);
+  const soloIdRef = useRef(null);
+  soloIdRef.current = soloId;
+  const needFitAllRef = useRef(false); // true = ketukan ke-2 (kembali ke semua) -> kamera ditarik mundur sampai semua petugas & jejak terlihat
   function pickTrail(userId) {
-    const backToAll = !showAllRef.current && trailIdRef.current === userId;
+    const backToAll = soloIdRef.current === userId;
+    if (backToAll) needFitAllRef.current = true;
     setTrailUserId(backToAll ? null : userId);
+    setSoloId(backToAll ? null : userId);
     setShowAllTrails(backToAll);
     if (onTrailsAllChange) onTrailsAllChange(backToAll);
   }
+  // "Bebas" / "Semua jejak" dari dropdown: lepas pilihan petugas (jejak & marker semua petugas kembali normal).
+  useEffect(() => {
+    if (resetSignal === undefined) return;
+    setSoloId(null);
+    setTrailUserId(null);
+  }, [resetSignal]);
   useEffect(() => { if (typeof trailsAll === "boolean") setShowAllTrails(trailsAll); }, [trailsAll]);
   function applyTrailWeights() {
     const map = mapRef.current;
@@ -8387,7 +8404,7 @@ function AdminLivePatrolMap({
   function syncMarkerVisibility() {
     const map = mapRef.current;
     if (!map) return;
-    const only = !showAllRef.current && trailIdRef.current;
+    const only = soloIdRef.current;
     Object.keys(userMarkersRef.current).forEach(id => {
       const mk = userMarkersRef.current[id];
       const show = !only || id === only;
@@ -8418,6 +8435,16 @@ function AdminLivePatrolMap({
         const lb = l.getBounds && l.getBounds();
         if (lb && lb.isValid()) b = b ? b.extend(lb) : window.L.latLngBounds(lb.getSouthWest(), lb.getNorthEast());
       });
+      if (needFitAllRef.current) {
+        // Kembali dari tampilan satu petugas: tampilkan SEMUA petugas (marker + jejak) sekaligus.
+        needFitAllRef.current = false;
+        Object.values(userMarkersRef.current).forEach(mk => {
+          const ll = mk.getLatLng && mk.getLatLng();
+          if (ll) b = b ? b.extend(ll) : window.L.latLngBounds(ll, ll);
+        });
+        if (b && b.isValid()) map.fitBounds(b.pad(0.2), { maxZoom: 17, animate: true });
+        return;
+      }
       // Semua jejak: sesuaikan tampilan hanya kalau ada jejak yang di luar layar.
       if (b && b.isValid() && !map.getBounds().contains(b)) map.fitBounds(b.pad(0.2), { maxZoom: 17, animate: true });
       return;
@@ -8432,7 +8459,7 @@ function AdminLivePatrolMap({
       const mk = userMarkersRef.current[trailUserId];
       if (mk && mk.getLatLng) map.setView(mk.getLatLng(), Math.max(map.getZoom(), 16), { animate: true });
     }
-  }, [trailUserId, showAllTrails]);
+  }, [trailUserId, showAllTrails, soloId]);
   // Memilih petugas di "Ikuti kamera ke" ikut menampilkan jejaknya.
   useEffect(() => { if (followUserId) setTrailUserId(followUserId); }, [followUserId]);
   const colorStoreRef = useRef({}); // warna yang sudah dipakai tiap petugas — dipertahankan selama petugas itu masih aktif, supaya tidak berganti-ganti
@@ -8523,11 +8550,7 @@ function AdminLivePatrolMap({
       attributionControl: false,
       preferCanvas: true // render polyline/circle via Canvas, jauh lebih ringan saat zoom in/out drpd SVG DOM
     });
-    tileRef.current = [window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: "© OpenStreetMap contributors",
-      subdomains: "abc"
-    }).addTo(map)];
+    tileRef.current = [nitBaseTileLayer().addTo(map)];
     const firstPos = patrols.find(p => p.path?.length)?.path.slice(-1)[0] || checkpoints.find(c => c.lat != null);
     map.setView([firstPos?.lat ?? -8.6, firstPos?.lng ?? 115.2], 15);
     if (areaKey !== undefined) {
@@ -8802,7 +8825,7 @@ function AdminLivePatrolMap({
       const labels = window.L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19 }).addTo(map);
       tileRef.current = [base, labels];
     } else {
-      tileRef.current = [window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors", subdomains: "abc" }).addTo(map)];
+      tileRef.current = [nitBaseTileLayer().addTo(map)];
     }
     tileRef.current.forEach(l => l.bringToBack && l.bringToBack());
   }, [mapType]);
@@ -17095,6 +17118,7 @@ function AdminPatrolMapPage() {
   const [cleaning, setCleaning] = useState(false);
   const [toast, setToast] = useState("");
   const [followUserId, setFollowUserId] = useState("");
+  const [resetTick, setResetTick] = useState(0);
   const [trailsAll, setTrailsAll] = useState(true); // "Semua jejak" — bawaan aktif, sama seperti peta
   const [areaFilter, setAreaFilter] = useState("all");
   useEffect(() => {
@@ -17316,9 +17340,9 @@ function AdminPatrolMapPage() {
     value: followUserId || (trailsAll ? "__all__" : ""),
     onChange: e => {
       const v = e.target.value;
-      if (v === "__all__") { setFollowUserId(""); setTrailsAll(true); }
-      else if (v === "") { setFollowUserId(""); setTrailsAll(false); }
-      else { setFollowUserId(v); setTrailsAll(false); }
+      if (v === "__all__") { setFollowUserId(""); setTrailsAll(true); setResetTick(t => t + 1); }
+      else if (v === "") { setFollowUserId(""); setTrailsAll(false); setResetTick(t => t + 1); }
+      else { setFollowUserId(v); }
     }
   }, /*#__PURE__*/React.createElement("option", {
     value: "__all__"
@@ -17333,6 +17357,7 @@ function AdminPatrolMapPage() {
     height: Math.max(560, Math.min(900, Math.round(window.innerHeight * 0.8))), // peta memanjang ke bawah mengikuti tinggi layar
     followUserId: followUserId,
     trailsAll: trailsAll,
+    resetSignal: resetTick,
     onTrailsAllChange: setTrailsAll,
     areaKey: areaFilter
   })), /*#__PURE__*/React.createElement("div", {
