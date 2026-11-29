@@ -6668,6 +6668,7 @@ const I18N_EXTRA = {
 "Batas masuk": "Check-in limit",
 "Bawaan (dipakai area yang belum punya jam sendiri)": "Default (used by areas without their own hours)",
 "Bebas (tidak mengikuti)": "Free (not following)",
+"Semua jejak": "All trails",
 "Belum ada Jadwal sama sekali → Sabtu/Minggu otomatis dianggap libur (bukan Alpa), Senin–Jumat tanpa presensi dianggap Alpa.": "There is no Schedule at all → Saturday/Sunday are automatically treated as days off (not Absent), Monday–Friday without attendance are treated as Absent.",
 "Belum ada checkpoint di rute ini.": "There are no checkpoints on this route yet.",
 "Belum ada checkpoint diatur dan tidak ada petugas yang sedang patroli.": "No checkpoints are set and no officers are on patrol.",
@@ -8330,6 +8331,8 @@ function AdminLivePatrolMap({
   checkpoints,
   height = 420,
   followUserId,
+  trailsAll, // opsional: true/false = tampilkan jejak semua petugas (dikendalikan dari dropdown "Ikuti kamera ke")
+  onTrailsAllChange, // opsional: dipanggil saat tombol "Semua jejak" di legenda diklik
   areaKey, // opsional: id area terpilih ("all" = semua). Kalau berubah, kamera peta otomatis pindah ke area itu.
   onExpand, // opsional: kalau diisi, muncul tombol "layar penuh" di peta (dipakai Dashboard -> langsung buka menu Peta Live Patroli)
   fill // opsional: true = peta melebar/memanjang mengisi sisa tinggi kartu (sampai teks "Lihat peta lengkap")
@@ -8361,6 +8364,14 @@ function AdminLivePatrolMap({
   const [showAllTrails, setShowAllTrails] = useState(true); // true = jejak semua petugas tampil sekaligus (default saat peta dibuka)
   const showAllRef = useRef(false);
   showAllRef.current = showAllTrails;
+  // Ketuk nama petugas (legenda) / marker: hanya jejak petugas itu yang tampil. Ketuk lagi petugas yang sama -> semua jejak tampil kembali.
+  function pickTrail(userId) {
+    const backToAll = !showAllRef.current && trailIdRef.current === userId;
+    setTrailUserId(backToAll ? null : userId);
+    setShowAllTrails(backToAll);
+    if (onTrailsAllChange) onTrailsAllChange(backToAll);
+  }
+  useEffect(() => { if (typeof trailsAll === "boolean") setShowAllTrails(trailsAll); }, [trailsAll]);
   function applyTrailWeights() {
     const map = mapRef.current;
     if (!map) return;
@@ -8648,7 +8659,7 @@ function AdminLivePatrolMap({
         }).addTo(map).bindPopup(popupHtml, {
           closeButton: true,
           offset: [0, -50]
-        }).on("click", () => setTrailUserId(cur => cur === p.userId ? null : p.userId));
+        }).on("click", () => pickTrail(p.userId));
       }
       if (followUserId === p.userId) {
         map.panTo([last.lat, last.lng], {
@@ -8818,18 +8829,12 @@ function AdminLivePatrolMap({
           h("div", { className: "lpm-card-s" }, `${activeForLegend.length} petugas • ${cpDone}/${cpWithCoord.length} checkpoint terlewati`),
           trailErr && h("div", { className: "lpm-card-s", style: { color: "#DC2626", fontWeight: 600 } }, "Jejak lama gagal dimuat (cek aturan Firestore: pathChunks)"))),
       activeForLegend.length > 0 && h("div", { className: "lpm-legend lpm-legend-names" },
-        h("div", {
-          className: "lpm-leg-row lpm-leg-click lpm-leg-all" + (showAllTrails ? " on" : ""),
-          role: "button",
-          title: showAllTrails ? "Klik untuk menyembunyikan semua jejak" : "Klik untuk menampilkan jejak semua petugas",
-          onClick: () => setShowAllTrails(v => !v)
-        }, h(Icon, { name: "route", size: 13 }), h("span", { className: "lpm-leg-name" }, "Semua jejak")),
         activeForLegend.map(p => h("div", {
           key: p.userId,
-          className: "lpm-leg-row lpm-leg-click" + (trailUserId === p.userId ? " on" : ""),
+          className: "lpm-leg-row lpm-leg-click" + (!showAllTrails && trailUserId === p.userId ? " on" : ""),
           role: "button",
-          title: trailUserId === p.userId ? "Klik untuk menyembunyikan jejak" : "Klik untuk melihat jejak yang sudah dilewati",
-          onClick: () => setTrailUserId(cur => cur === p.userId ? null : p.userId)
+          title: !showAllTrails && trailUserId === p.userId ? "Klik lagi untuk menampilkan semua jejak" : "Klik untuk menampilkan hanya jejak petugas ini",
+          onClick: () => pickTrail(p.userId)
         },
           h("span", { className: "lpm-dot", style: { background: colorMap[p.userId] || colorForUserId(p.userId), width: 9, height: 9 } }),
           h("span", { className: "lpm-leg-name" }, p.userName))))));
@@ -17063,6 +17068,7 @@ function AdminPatrolMapPage() {
   const [cleaning, setCleaning] = useState(false);
   const [toast, setToast] = useState("");
   const [followUserId, setFollowUserId] = useState("");
+  const [trailsAll, setTrailsAll] = useState(true); // "Semua jejak" — bawaan aktif, sama seperti peta
   const [areaFilter, setAreaFilter] = useState("all");
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -17280,9 +17286,16 @@ function AdminPatrolMapPage() {
       fontSize: 12,
       padding: "6px 10px"
     },
-    value: followUserId,
-    onChange: e => setFollowUserId(e.target.value)
+    value: followUserId || (trailsAll ? "__all__" : ""),
+    onChange: e => {
+      const v = e.target.value;
+      if (v === "__all__") { setFollowUserId(""); setTrailsAll(true); }
+      else if (v === "") { setFollowUserId(""); setTrailsAll(false); }
+      else { setFollowUserId(v); setTrailsAll(false); }
+    }
   }, /*#__PURE__*/React.createElement("option", {
+    value: "__all__"
+  }, "Semua jejak"), /*#__PURE__*/React.createElement("option", {
     value: ""
   }, "Bebas (tidak mengikuti)"), activePatrols.map(p => /*#__PURE__*/React.createElement("option", {
     key: p.userId,
@@ -17290,8 +17303,10 @@ function AdminPatrolMapPage() {
   }, p.userName)))), /*#__PURE__*/React.createElement(AdminLivePatrolMap, {
     patrols: activePatrols,
     checkpoints: checkpoints,
-    height: 420,
+    height: Math.max(560, Math.min(900, Math.round(window.innerHeight * 0.8))), // peta memanjang ke bawah mengikuti tinggi layar
     followUserId: followUserId,
+    trailsAll: trailsAll,
+    onTrailsAllChange: setTrailsAll,
     areaKey: areaFilter
   })), /*#__PURE__*/React.createElement("div", {
     className: "card",
