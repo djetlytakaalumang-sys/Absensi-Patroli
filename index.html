@@ -8316,13 +8316,13 @@ function getAreaFocusPoints(patrols, checkpoints, areaKey) {
   return pts;
 }
 // Ketebalan garis jejak mengikuti zoom: tipis saat peta diperkecil (supaya tidak menutupi peta), lebih tebal saat didekatkan.
-// Peta dasar bersih: tanpa nama toko / ikon tempat (POI). Dasar peta tanpa label + lapisan label tipis
-// yang hanya berisi nama daerah & jalan (CARTO Voyager, data OpenStreetMap).
+// Peta dasar standar OpenStreetMap.
 function nitBaseTileLayer() {
-  const opt = { maxZoom: 20, subdomains: "abcd", attribution: "\u00a9 OpenStreetMap \u00a9 CARTO" };
-  const base = window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png", { ...opt, zIndex: 1 });
-  const labels = window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png", { ...opt, zIndex: 2, attribution: "" });
-  return window.L.layerGroup([base, labels]);
+  return window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "\u00a9 OpenStreetMap contributors",
+    subdomains: "abc"
+  });
 }
 function trailWeightsForZoom(z) {
   if (z <= 10) return { core: 4, casing: 7 };
