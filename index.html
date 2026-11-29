@@ -695,7 +695,6 @@ html:not([data-theme="dark"]) .login-top-tools button{color:#1e293b !important; 
 .lpm-body{position:relative;}
 /* Dashboard: kartu peta melebar penuh (tanpa sudut/garis/bayangan ganda di dalam .card) & memanjang sampai teks "Lihat peta lengkap" */
 .card > .lpm{border-radius:0;border:0;box-shadow:none;width:100%;}
-.lpm .leaflet-tile-pane{filter:saturate(.88) brightness(1.02);}
 .lpm-trail-casing{filter:drop-shadow(0 0 2px rgba(0,0,0,.55));}
 .lpm-trail-core{filter:saturate(1.35) contrast(1.05);}
 .lpm-fill{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;}
@@ -8317,13 +8316,13 @@ function getAreaFocusPoints(patrols, checkpoints, areaKey) {
   return pts;
 }
 // Ketebalan garis jejak mengikuti zoom: tipis saat peta diperkecil (supaya tidak menutupi peta), lebih tebal saat didekatkan.
-// Peta dasar bergaya navigasi modern (terang & bersih: jalan utama kekuningan, air biru muda, gedung abu-abu) — CARTO Voyager.
+// Peta dasar bersih: tanpa nama toko / ikon tempat (POI). Dasar peta tanpa label + lapisan label tipis
+// yang hanya berisi nama daerah & jalan (CARTO Voyager, data OpenStreetMap).
 function nitBaseTileLayer() {
-  return window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-    maxZoom: 20,
-    subdomains: "abcd",
-    attribution: "\u00a9 OpenStreetMap \u00a9 CARTO"
-  });
+  const opt = { maxZoom: 20, subdomains: "abcd", attribution: "\u00a9 OpenStreetMap \u00a9 CARTO" };
+  const base = window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png", { ...opt, zIndex: 1 });
+  const labels = window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png", { ...opt, zIndex: 2, attribution: "" });
+  return window.L.layerGroup([base, labels]);
 }
 function trailWeightsForZoom(z) {
   if (z <= 10) return { core: 4, casing: 7 };
