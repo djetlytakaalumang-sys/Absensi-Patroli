@@ -12941,9 +12941,10 @@ function teamRoutesPush(c) {
   const n = teamRoutesNorm(c);
   const json = JSON.stringify(n);
   if (json === window.__teamRoutesRemoteJson) return;
+  const prevJson = window.__teamRoutesRemoteJson;
   window.__teamRoutesRemoteJson = json;
   try {
-    db.collection(COL.SETTINGS).doc("teamReportRoutes").set(n).catch(e => console.warn("Gagal menyimpan daftar jalur ke server:", e && e.message));
+    db.collection(COL.SETTINGS).doc("teamReportRoutes").set(n).catch(e => { window.__teamRoutesRemoteJson = prevJson; console.warn("Gagal menyimpan daftar jalur ke server:", e && e.message); });
   } catch (e) {}
 }
 function subscribeTeamRoutes() {
@@ -12952,7 +12953,14 @@ function subscribeTeamRoutes() {
       window.__teamRoutesRetry = 3000;
       if (snap.metadata && snap.metadata.hasPendingWrites) return; // perubahan dari perangkat ini sendiri
       if (snap.exists) teamRoutesApplyRemote(snap.data());
-      else window.__teamRoutesRemoteJson = null; // belum pernah disimpan ke server: pakai pengaturan lokal
+      else {
+        window.__teamRoutesRemoteJson = null; // belum pernah disimpan ke server
+        // perangkat yang sudah punya pengaturan jalur sendiri mengisi server pertama kali, supaya perangkat lain ikut
+        try {
+          const c = teamReportCfgLoad();
+          if (Object.keys(c.routes || {}).length || (c.customRoutes || []).length || Object.keys(c.routeNames || {}).length || (c.hiddenRoutes || []).length || (c.routeOrder || []).length) teamRoutesPush(c);
+        } catch (e) {}
+      }
     }, err => {
       console.warn("Listener daftar jalur terputus (" + err.message + ")");
       const d = window.__teamRoutesRetry || 3000;
@@ -23837,7 +23845,15 @@ function KejadianDetailModal({
   const [routeBusy, setRouteBusy] = useState(false);
   const [routeErr, setRouteErr] = useState("");
   const canRoute = canChangeKejadianRoute(window.__activeUser);
-  const routeOpts = canRoute ? teamReportRouteOptionsForUser({ id: k.userId }) : [];
+  const [, setRouteTick] = useState(0);
+  useEffect(() => {
+    const fn = () => setRouteTick(t => t + 1);
+    window.addEventListener("nit-team-routes-updated", fn);
+    return () => window.removeEventListener("nit-team-routes-updated", fn);
+  }, []);
+  const routeCfgNow = canRoute ? teamReportCfgLoad() : null;
+  const routeOpts = canRoute ? teamReportAllRoutes(routeCfgNow) : [];
+  const routeActive = canRoute ? teamReportSelectedKeys(routeCfgNow, getAreaIdOfUser(k.userId)) : [];
   async function changeRoute(key) {
     const opt = routeOpts.find(r => r.key === key);
     const prev = route;
@@ -23872,7 +23888,7 @@ function KejadianDetailModal({
           h("select", { className: "input", value: route.key, disabled: routeBusy, onChange: e => changeRoute(e.target.value), style: { width: "100%" } },
             h("option", { value: "" }, "Tanpa jalur (ditebak dari judul)"),
             route.key && !routeOpts.some(r => r.key === route.key) ? h("option", { value: route.key }, route.name || route.key) : null,
-            routeOpts.map(r => h("option", { key: r.key, value: r.key }, r.name))),
+            routeOpts.map(r => h("option", { key: r.key, value: r.key }, r.name + (routeActive.includes(r.key) ? "" : " (belum dicentang di area ini)")))),
           routeBusy ? h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Menyimpan\u2026") : null,
           routeErr ? h("p", { style: { fontSize: 11.5, color: "var(--red)", marginTop: 4 } }, routeErr) : h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Perubahan langsung masuk ke Laporan Kegiatan Tim.")) :
           (route.name && h(DetailRow, { label: "Jalur OSP" }, route.name)),
