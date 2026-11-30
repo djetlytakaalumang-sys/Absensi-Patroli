@@ -13617,9 +13617,10 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
     if (parafIm) need = Math.max(need, 16);
     return need;
   });
-  // pilih font terbesar yang masih memuat 5 tanggal per halaman (tinggi baris maks. ~31,5 mm); kalau tidak bisa, pakai terkecil
+  // pilih font terbesar yang masih memuat 4 tanggal per halaman (tinggi baris maks. ~38 mm); kalau tidak bisa, pakai terkecil
+  // (batas dinaikkan dari 31,5 mm supaya huruf bisa lebih besar; ubah angka 38 bila ingin lebih besar/kecil lagi)
   let hs = [];
-  for (const fs of [7, 6.5, 6, 5.5, 5, 4.5]) { FS = fs; hs = heightsAt(fs); if (Math.max(...hs) <= 31.5) break; }
+  for (const fs of [8, 7.5, 7, 6.5, 6, 5.5, 5, 4.5]) { FS = fs; hs = heightsAt(fs); if (Math.max(...hs) <= 38) break; }
   const meta = entries.map((x, i) => ({ ...x, h: hs[i] }));
   const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...segList.map(sg => sg.head), "KETERANGAN", "PETUGAS", "PARAF"];
   const body = meta.map((m, i) => {
@@ -13644,29 +13645,35 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   const LOGO = 16, LOGO_GAP = 3;
   const logoL = cfg.logoLeft && /^data:image\//.test(cfg.logoLeft) ? cfg.logoLeft : null;
   const logoR = cfg.logoRight && /^data:image\//.test(cfg.logoRight) ? cfg.logoRight : null;
-  const drawLogo = async (url, x) => {
-    if (!url) return;
-    const im = await teamReportLoadImage(url);
-    if (!im) return;
+  const imL = logoL ? await teamReportLoadImage(logoL) : null;
+  const imR = logoR ? await teamReportLoadImage(logoR) : null;
+  const drawLogo = (url, im, x) => {
+    if (!url || !im) return;
     const k = Math.min(LOGO / im.width, LOGO / im.height), w = im.width * k, h = im.height * k;
     try { doc.addImage(url, "PNG", x + (LOGO - w) / 2, 7.5 + (LOGO - h) / 2, w, h); } catch (er) {}
   };
-  await drawLogo(logoL, M);
-  await drawLogo(logoR, PW - M - LOGO);
   const tx = M + (logoL ? LOGO + LOGO_GAP : 0);
   const tw = PW - 2 * M - (logoL ? LOGO + LOGO_GAP : 0) - (logoR ? LOGO + LOGO_GAP : 0);
   const title = (cfg.title || "").split("\n").join(" ");
-  doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(15, 27, 51);
-  doc.text(doc.splitTextToSize(teamReportPdfSafe(title), tw), tx, 12);
-  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(100, 116, 139);
-  doc.text(teamReportPdfSafe("Bulan " + monthLabel + " \u00b7 " + days.length + " hari"), tx, 17.5);
-  doc.text(doc.splitTextToSize(teamReportPdfSafe("Lokasi: " + (cfg.location || "")), tw), tx, 21.5);
+  // kop laporan (logo kiri & kanan + judul + bulan + lokasi) — digambar di SETIAP halaman tabel
+  const drawReportHead = () => {
+    drawLogo(logoL, imL, M);
+    drawLogo(logoR, imR, PW - M - LOGO);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(15, 27, 51);
+    doc.text(doc.splitTextToSize(teamReportPdfSafe(title), tw), tx, 12);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(100, 116, 139);
+    doc.text(teamReportPdfSafe("Bulan " + monthLabel + " \u00b7 " + days.length + " hari"), tx, 17.5);
+    doc.text(doc.splitTextToSize(teamReportPdfSafe("Lokasi: " + (cfg.location || "")), tw), tx, 21.5);
+    doc.setTextColor(0, 0, 0);
+  };
+  drawReportHead();
   doc.setTextColor(0, 0, 0);
   doc.autoTable({
     head: [HEAD.map(t => teamReportPdfSafe(t))],
     body,
     startY: 25,
-    margin: { left: M, right: M, top: 10, bottom: 10 },
+    margin: { left: M, right: M, top: 25, bottom: 10 },
+    didDrawPage: data => { if (data.pageNumber > 1) drawReportHead(); },
     theme: "grid",
     rowPageBreak: "avoid",
     styles: { font: "helvetica", fontSize: FS, cellPadding: PAD, lineColor: [214, 220, 229], lineWidth: 0.1, textColor: [30, 41, 59], valign: "top", overflow: "linebreak", fillColor: [255, 255, 255] },
@@ -13700,7 +13707,7 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   const noteLines = String(cfg.notes || "").split("\n").map(x => x.trimEnd()).filter(x => x.trim());
   const signers = SIGNERS;
   const needH = (noteLines.length ? noteLines.length * 3.4 + 6 : 0) + (signers.length ? 74 : 0) + 18;
-  if (y + needH > PH - 10) { doc.addPage(); y = 14; }
+  if (y + needH > PH - 10) { doc.addPage(); drawReportHead(); y = 30; }
   if (noteLines.length) {
     doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(0, 0, 0);
     doc.text("Catatan", M, y);
