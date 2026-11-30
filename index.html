@@ -13215,9 +13215,9 @@ function teamReportPrintNote(areaId, user) {
   return "Dokumen ini dan informasi yang terkandung di dalamnya hanya dipergunakan untuk kepentingan internal " + (nm || "TELKOM") + ". Setiap perbuatan atau tindakan, apapun cara dan bentuknya, yang mengakibatkan kandungan informasi tersebut diketahui oleh pihak-pihak yang tidak berhak dapat dikenai sanksi indisipliner dan/atau sanksi hukum.";
 }
 function teamReportPrintedBy(user) {
+  // hanya nama pencetak (tanpa username/NIK)
   const nm = String((user && user.name) || "").trim().toUpperCase();
-  const id = String((user && (user.nik || user.username)) || "").trim();
-  return "Printed by : " + nm + (id ? "/" + id : "");
+  return "Printed by : " + nm;
 }
 async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   if (!window.ExcelJS) throw new Error("Pustaka Excel belum termuat. Periksa koneksi internet lalu coba lagi.");
@@ -13435,9 +13435,13 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     ws.mergeCells(r0, 1, r0, cM);
     const pb = ws.getCell(r0, 1); pb.value = teamReportPrintedBy(user); pb.font = { ...FONT, size: 7, bold: true }; pb.alignment = { horizontal: "left", vertical: "middle" };
     ws.getRow(r0).height = 11;
-    ws.mergeCells(r0 + 1, 1, r0 + 1, cM);
+    // lebar catatan dibatasi (~40% lebar tabel) supaya terbungkus 3 baris pendek seperti contoh, tidak memanjang satu halaman penuh
+    const totW = COLS.reduce((a, c) => a + c.w, 0);
+    let accW = 0, cEnd = 1;
+    for (let ci = 0; ci < COLS.length; ci++) { accW += COLS[ci].w; cEnd = ci + 1; if (accW >= totW * 0.4) break; }
+    ws.mergeCells(r0 + 1, 1, r0 + 1, Math.max(2, Math.min(cEnd, cM)));
     const pn = ws.getCell(r0 + 1, 1); pn.value = teamReportPrintNote(areaId, user); pn.font = { ...FONT, size: 6.5 }; pn.alignment = { horizontal: "left", vertical: "top", wrapText: true };
-    ws.getRow(r0 + 1).height = 30;
+    ws.getRow(r0 + 1).height = 36;
     r0 += 2;
   }
   ws.pageSetup.printArea = "A1:" + ws.getColumn(cM).letter + r0;
@@ -13736,7 +13740,7 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
     doc.setFont("helvetica", "bold"); doc.setFontSize(8);
     doc.text(teamReportPdfSafe(teamReportPrintedBy(user)), M, y);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
-    doc.text(doc.splitTextToSize(teamReportPdfSafe(teamReportPrintNote(areaId, user)), PW - 2 * M), M, y + 4);
+    doc.text(doc.splitTextToSize(teamReportPdfSafe(teamReportPrintNote(areaId, user)), Math.min(PW - 2 * M, 150)), M, y + 4);
   }
   mark("rekap kehadiran");
   // ---- halaman rekap kehadiran tim ----
@@ -13976,6 +13980,7 @@ function TeamReportModal({ user, onClose }) {
     setNewRoute("");
   };
   const [editKey, setEditKey] = useState(null);
+  const [activeRoute, setActiveRoute] = useState(null); // jalur yang sedang diklik/disorot
   const routesFirstRun = useRef(true);
   // daftar jalur (tambah / edit / hapus / centang) langsung disimpan supaya form lain (mis. Lapor Kejadian) ikut berubah
   useEffect(() => {
@@ -14000,7 +14005,8 @@ function TeamReportModal({ user, onClose }) {
       return { ...c, routeNames: { ...(c.routeNames || {}), [key]: name } };
     });
   };
-  const moveRoute = (key, dir) => setCfg(c => {
+  const moveRoute = (key, dir) => { setActiveRoute(key); setTimeout(() => { try { const el = document.querySelector('[data-route-key="' + key + '"]'); if (el && el.scrollIntoView) el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {} }, 60); return moveRouteCfg(key, dir); };
+  const moveRouteCfg = (key, dir) => setCfg(c => {
     const keys = teamReportAllRoutes(c).map(x => x.key);
     const i = keys.indexOf(key), j = i + dir;
     if (i === -1 || j < 0 || j >= keys.length) return c;
@@ -14020,7 +14026,7 @@ function TeamReportModal({ user, onClose }) {
       };
     });
   };
-  const routeRow = (r, ri, rn) => h("div", { key: r.key, style: { display: "flex", alignItems: "center", gap: 8, padding: "3px 0" } },
+  const routeRow = (r, ri, rn) => h("div", { key: r.key, "data-route-key": r.key, onClick: () => setActiveRoute(r.key), style: { display: "flex", alignItems: "center", gap: 8, padding: "4px 8px", borderRadius: 8, transition: "background .15s, box-shadow .15s", background: activeRoute === r.key ? "var(--accent-50)" : "transparent", boxShadow: activeRoute === r.key ? "inset 3px 0 0 var(--navy-700)" : "none", fontWeight: activeRoute === r.key ? 700 : 400 } },
     editKey === r.key
       ? [
           h("input", { key: "i", className: "input", autoFocus: true, value: editVal, onChange: e => setEditVal(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); saveEdit(); } else if (e.key === "Escape") setEditKey(null); }, style: { flex: 1, padding: "6px 10px", fontSize: 13 } }),
@@ -14040,7 +14046,7 @@ function TeamReportModal({ user, onClose }) {
     multiline ? h("textarea", { className: "input", rows: 2, value: cfg[key], onChange: e => upd(key, e.target.value), style: { resize: "vertical", fontFamily: "inherit" } })
       : h("input", { className: "input", value: cfg[key], onChange: e => upd(key, e.target.value) }));
   return h(React.Fragment, null, h("div", { className: "modal-backdrop", onClick: onClose },
-    h("div", { className: "modal-box fade-up", style: { maxWidth: 720, maxHeight: "92vh", display: "flex", flexDirection: "column" }, onClick: e => e.stopPropagation() },
+    h("div", { className: "modal-box fade-up", style: { maxWidth: 880, width: "100%", maxHeight: "92vh", display: "flex", flexDirection: "column" }, onClick: e => e.stopPropagation() },
       h("div", { className: "flex", style: { alignItems: "center", justifyContent: "space-between", padding: "18px 20px", borderBottom: "1px solid var(--line)" } },
         h("div", null,
           h("h3", { style: { fontSize: 16, fontWeight: 700, color: "var(--navy-900)" } }, "Laporan Kegiatan Tim"),
@@ -20760,7 +20766,7 @@ function PanduanPage() {
         "Tombol \"Simpan pengaturan laporan\" menyimpan Judul, Lokasi, Kondisi BMH, header halaman 1, Catatan jalur, penanda tangan, Dibuat oleh, dan logo untuk area yang dipilih. Isian tersimpan per area di server dan dimuat otomatis saat form dibuka; bisa diedit dan disimpan ulang kapan saja. Kosongkan \"Dibuat oleh\" lalu simpan untuk kembali ke nama akun otomatis.",
         "Header halaman 1 PDF: baris paling atas berisi tanggal & jam cetak (kiri) dan judul laporan (kanan). Keduanya bisa diganti lewat isian \"Header atas halaman 1\" (kosong = otomatis).",
         "Logo PNG: pilih \"Logo kiri\" dan \"Logo kanan\" di form. Keduanya tampil sama besar di samping judul (PDF dan Excel); tombol \"Hapus\" membuangnya. Klik Simpan agar logo tersimpan untuk area itu.",
-        "Di bagian paling bawah laporan, setelah tanda tangan, ada catatan kaki \"Printed by : NAMA/NIK\" (akun yang mengunduh; NIK diambil dari username) dan pernyataan penggunaan internal yang menyebut nama area laporan.",
+        "Di bagian paling bawah laporan, setelah tanda tangan, ada catatan kaki \"Printed by : NAMA\" (nama akun yang mengunduh, tanpa username) dan pernyataan penggunaan internal yang menyebut nama area laporan.",
         "Hak akses: Super Admin dan Admin (di area yang dikelolanya) bisa mengedit, menyimpan, dan mengunduh. Leader Team punya kartu \"Laporan Kegiatan Tim\" di menu Patroli dan bisa mengedit, menyimpan, serta mengunduh, tetapi hanya untuk areanya sendiri (area terkunci; leader hanya mencentang jalur, tidak mengubah daftar jalur). View Only hanya bisa melihat dan mengunduh, tidak bisa menyimpan.",
         "PDF diatur otomatis agar sekitar 5 tanggal muat dalam satu halaman dan kolom jalur mengisi lebar halaman; ukuran huruf menyesuaikan isi."
       ]
@@ -20863,10 +20869,10 @@ function PanduanPage() {
     React.createElement("p", { style: { fontWeight: 700, color: "var(--navy-900)", marginBottom: 2 } }, "Untuk admin:"),
     React.createElement(GuideList, {
       items: [
-        "Menu Pengajuan \u2192 Lembur menampilkan semua lembur dalam kartu ringkas dua kolom (ikon, nama, tanggal, jam, durasi, status, dan keterangan 2 baris). Pilih bulan di bagian atas, lalu saring dengan tab Menunggu, Disetujui, Ditolak, atau Semua. Angka pada menu menunjukkan jumlah pengajuan yang menunggu.",
-        "Ketuk bagian atas kartu untuk membuka Detail Lembur: durasi dan jam, hari & tanggal, nama dan jabatan karyawan, waktu diajukan, keputusan (siapa, kapan, dan lama proses), keterangan pekerjaan, foto yang bisa diperbesar, serta rekap lembur karyawan itu pada bulan yang sama.",
-        "Pengajuan Menunggu punya tombol \"Tinjau & Putuskan\" yang membuka layar Tinjau Lembur (seperti Laporan Kejadian): nomor referensi, penanda otomatis (tanpa foto, durasi lebih dari 8 jam, lewat tengah malam), foto, rekap bulan karyawan, dan riwayat peninjauan. Isi catatan peninjauan lalu tekan Setujui atau Tolak; catatan wajib diisi bila ditolak dan terlihat oleh karyawan. Setelah diputuskan, keputusan bisa dikembalikan lewat \"Kembalikan ke Menunggu\", dan data bisa dihapus lewat \"Hapus\" (hanya Admin).",
-        "Di bawah nama tiap karyawan pada daftar lembur tampil total jam lembur disetujui bulan itu dan berapa kali lembur. Hanya lembur berstatus Disetujui yang dihitung.",
+        "Menu Pengajuan \u2192 Lembur (Lembur Karyawan) menampilkan 4 kartu ringkasan (Total Pengajuan, Menunggu, Disetujui beserta total jam, dan Ditolak), lalu daftar lembur berbentuk tabel: Karyawan, Tanggal, Jam Mulai, Jam Selesai, Durasi, Keterangan, Status, dan Aksi (jam yang melewati tengah malam diberi tanda (+1 hari)). Pilih bulan dan area di bagian atas, lalu saring dengan tab Semua, Menunggu, Disetujui, atau Ditolak (angka pada tab = jumlah pengajuan bulan itu). Tersedia kolom cari nama karyawan, pilihan jumlah data per halaman (10, 25, atau 50), nomor halaman di bawah tabel, dan tombol tampilan tabel atau kartu. Angka pada menu menunjukkan jumlah pengajuan yang menunggu.",
+        "Klik tombol panah (>) di baris tabel (atau bagian atas kartu pada tampilan kartu) untuk membuka Detail Lembur: durasi dan jam, hari & tanggal, nama dan jabatan karyawan, waktu diajukan, keputusan (siapa, kapan, dan lama proses), keterangan pekerjaan, foto yang bisa diperbesar, serta rekap lembur karyawan itu pada bulan yang sama.",
+        "Pengajuan Menunggu punya tombol \"Tinjau & Putuskan\" (di tabel: tombol panah pada barisnya) yang membuka layar Tinjau Lembur (seperti Laporan Kejadian): nomor referensi, penanda otomatis (tanpa foto, durasi lebih dari 8 jam, lewat tengah malam), foto, rekap bulan karyawan, dan riwayat peninjauan. Isi catatan peninjauan lalu tekan Setujui atau Tolak; catatan wajib diisi bila ditolak dan terlihat oleh karyawan. Setelah diputuskan, keputusan bisa dikembalikan lewat \"Kembalikan ke Menunggu\" (di tabel: tombol putar balik), dan data bisa dihapus lewat \"Hapus\" (di tabel: tombol merah, hanya Admin).",
+        "Kartu rekap di bawah tabel menampilkan total jam lembur disetujui dan berapa kali lembur tiap karyawan pada bulan itu. Hanya lembur berstatus Disetujui yang dihitung.",
         "Tombol \"Unduh Excel\" dan \"Unduh PDF\" membuat laporan SEMUA lembur (semua status) pada bulan yang dipilih, tidak terpengaruh tab yang sedang aktif. Excel berisi dua sheet: \"Rekap per Karyawan\" (jumlah dan total jam disetujui, jumlah menunggu dan ditolak, serta baris TOTAL) dan \"Rincian Lembur\" (satu baris per lembur). PDF berisi tabel rekap lalu tabel rincian.",
         "Karyawan juga punya tombol Excel dan PDF di halaman Lembur untuk mengunduh data lemburnya sendiri pada bulan yang dipilih.",
         "Lembur lama yang dulu diinput oleh admin tetap tampil dengan keterangan \"Diinput oleh admin\" dan tetap dihitung di rekap."
@@ -20893,7 +20899,10 @@ function PanduanPage() {
     React.createElement(GuideList, {
       items: [
         "Buka Pengaturan \u2192 Hak Akses. Pada tabel pengguna, ubah kolom Role menjadi Admin, View Only, atau Karyawan. Pengguna baru ditambahkan lewat tombol \"Tambah Pengguna\" dengan memilih Role yang sama.",
-        "Kamu tidak bisa mengubah role akunmu sendiri, dan harus selalu ada minimal 1 akun Admin.",
+        "Kamu tidak bisa mengubah role akunmu sendiri, dan harus selalu ada minimal 1 akun Super Admin yang aktif.",
+        "Tabel pengguna menampilkan Nama (dengan username di bawahnya), Jabatan, Role, Area, Leader Team, tanggal Bergabung, Status (Aktif atau Nonaktif), dan Aksi. Gunakan kolom cari (nama, username, atau jabatan), filter Role dan Status, klik judul kolom untuk mengurutkan, dan nomor halaman di bawah tabel.",
+        "Status akun: buka menu titik tiga (\u22ee) pada baris pengguna \u2192 Nonaktifkan akun atau Aktifkan akun (hanya Super Admin). Akun nonaktif tidak bisa login dan otomatis keluar jika sedang login; data presensi dan patrolinya tetap tersimpan, tetapi tidak dihitung di dashboard, ringkasan, dan leaderboard. Kamu tidak bisa menonaktifkan akunmu sendiri.",
+        "Admin Area hanya melihat pengguna dan riwayat login di areanya, dan boleh menambah anggota (karyawan) baru lewat tombol \"Tambah Anggota\"; Admin Area tidak bisa mengubah, menonaktifkan, atau menghapus pengguna.",
         "Pembatasan ini berlaku di tampilan aplikasi. Aturan keamanan database di Firebase (Firestore rules) diatur terpisah dan tidak berubah oleh pengaturan role ini."
       ]
     })
