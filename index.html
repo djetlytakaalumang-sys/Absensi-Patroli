@@ -12869,6 +12869,12 @@ function teamReportAllRoutes(cfg) {
     out.push(n ? { ...i, name: n, head: "JALUR " + n.toUpperCase(), label: n, short: n } : i);
   }));
   ((cfg && cfg.customRoutes) || []).forEach(x => { if (x && String(x.name || "").trim()) out.push(teamReportCustomRoute(x)); });
+  // urutan yang diatur pengguna (tombol naik/turun); jalur yang belum ada di urutan tetap di posisi asalnya, setelah yang sudah diurutkan
+  const order = (cfg && Array.isArray(cfg.routeOrder)) ? cfg.routeOrder : [];
+  if (order.length) {
+    const pos = k => { const i = order.indexOf(k); return i === -1 ? Infinity : i; };
+    return out.map((x, i) => ({ x, i })).sort((a, b) => (pos(a.x.key) - pos(b.x.key)) || (a.i - b.i)).map(o => o.x);
+  }
   return out;
 }
 function teamReportSelectedKeys(cfg, areaId) {
@@ -12920,7 +12926,7 @@ function teamReportCfgSave(cfg) {
 // localStorage tetap dipakai sebagai cache, jadi semua form lain (Lapor Kejadian, laporan harian) tetap membaca teamReportCfgLoad().
 function teamRoutesNorm(c) {
   c = c || {};
-  return { routes: c.routes || {}, customRoutes: c.customRoutes || [], routeNames: c.routeNames || {}, hiddenRoutes: c.hiddenRoutes || [] };
+  return { routes: c.routes || {}, customRoutes: c.customRoutes || [], routeNames: c.routeNames || {}, hiddenRoutes: c.hiddenRoutes || [], routeOrder: c.routeOrder || [] };
 }
 function teamRoutesApplyRemote(data) {
   const n = teamRoutesNorm(data);
@@ -13739,7 +13745,7 @@ function TeamReportModal({ user, onClose }) {
     try {
       const cutoff = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
       if (`${monthKey}-01` < cutoff && !oldRecordsCache[monthKey]) await ensureRecordsForMonthLoaded(monthKey);
-      teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes });
+      teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder });
       if (kind === "pdf") await exportTeamActivityReportPDF({ monthKey, areaId, cfg, user });
       else await exportTeamActivityReport({ monthKey, areaId, cfg, user });
       onClose();
@@ -13768,12 +13774,12 @@ function TeamReportModal({ user, onClose }) {
   const routesFirstRun = useRef(true);
   // daftar jalur (tambah / edit / hapus / centang) langsung disimpan supaya form lain (mis. Lapor Kejadian) ikut berubah
   useEffect(() => {
-    teamReportCfgSave({ ...(() => { try { return JSON.parse(localStorage.getItem("nit_team_report_cfg") || "{}"); } catch (e) { return {}; } })(), routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes });
+    teamReportCfgSave({ ...(() => { try { return JSON.parse(localStorage.getItem("nit_team_report_cfg") || "{}"); } catch (e) { return {}; } })(), routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder });
     if (routesFirstRun.current) { routesFirstRun.current = false; return; } // saat form baru dibuka jangan menimpa data server
     teamRoutesPush(cfg);
-  }, [cfg.routes, cfg.customRoutes, cfg.routeNames, cfg.hiddenRoutes]);
+  }, [cfg.routes, cfg.customRoutes, cfg.routeNames, cfg.hiddenRoutes, cfg.routeOrder]);
   useEffect(() => {
-    const fn = () => { const c = teamReportCfgLoad(); setCfg(p => ({ ...p, routes: c.routes, customRoutes: c.customRoutes, routeNames: c.routeNames, hiddenRoutes: c.hiddenRoutes })); };
+    const fn = () => { const c = teamReportCfgLoad(); setCfg(p => ({ ...p, routes: c.routes, customRoutes: c.customRoutes, routeNames: c.routeNames, hiddenRoutes: c.hiddenRoutes, routeOrder: c.routeOrder })); };
     window.addEventListener("nit-team-routes-updated", fn);
     return () => window.removeEventListener("nit-team-routes-updated", fn);
   }, []);
@@ -13789,6 +13795,13 @@ function TeamReportModal({ user, onClose }) {
       return { ...c, routeNames: { ...(c.routeNames || {}), [key]: name } };
     });
   };
+  const moveRoute = (key, dir) => setCfg(c => {
+    const keys = teamReportAllRoutes(c).map(x => x.key);
+    const i = keys.indexOf(key), j = i + dir;
+    if (i === -1 || j < 0 || j >= keys.length) return c;
+    [keys[i], keys[j]] = [keys[j], keys[i]];
+    return { ...c, routeOrder: keys };
+  });
   const removeRoute = r => {
     if (typeof window !== "undefined" && window.confirm && !window.confirm("Hapus jalur \"" + r.name + "\" dari daftar?")) return;
     const key = r.key;
@@ -13802,7 +13815,7 @@ function TeamReportModal({ user, onClose }) {
       };
     });
   };
-  const routeRow = r => h("div", { key: r.key, style: { display: "flex", alignItems: "center", gap: 8, padding: "3px 0" } },
+  const routeRow = (r, ri, rn) => h("div", { key: r.key, style: { display: "flex", alignItems: "center", gap: 8, padding: "3px 0" } },
     editKey === r.key
       ? [
           h("input", { key: "i", className: "input", autoFocus: true, value: editVal, onChange: e => setEditVal(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); saveEdit(); } else if (e.key === "Escape") setEditKey(null); }, style: { flex: 1, padding: "6px 10px", fontSize: 13 } }),
@@ -13811,6 +13824,8 @@ function TeamReportModal({ user, onClose }) {
         ]
       : [
           h("label", { key: "l", style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", flex: 1 } }, h("input", { type: "checkbox", checked: routeKeys.includes(r.key), onChange: () => toggleRoute(r.key) }), r.name),
+          h("button", { key: "up", type: "button", disabled: ri === 0, onClick: () => moveRoute(r.key, -1), "aria-label": "Naikkan", title: "Naikkan (kolom lebih ke kiri)", style: { fontSize: 13, lineHeight: 1, padding: "2px 4px", color: ri === 0 ? "var(--line)" : "var(--navy-700)", cursor: ri === 0 ? "default" : "pointer" } }, "\u25B2"),
+          h("button", { key: "dn", type: "button", disabled: ri === rn - 1, onClick: () => moveRoute(r.key, 1), "aria-label": "Turunkan", title: "Turunkan (kolom lebih ke kanan)", style: { fontSize: 13, lineHeight: 1, padding: "2px 4px", color: ri === rn - 1 ? "var(--line)" : "var(--navy-700)", cursor: ri === rn - 1 ? "default" : "pointer" } }, "\u25BC"),
           h("button", { key: "e", type: "button", onClick: () => startEdit(r), style: { fontSize: 12, color: "var(--navy-700)", textDecoration: "underline" } }, "Edit"),
           h("button", { key: "d", type: "button", onClick: () => removeRoute(r), style: { fontSize: 12, color: "var(--red)", textDecoration: "underline" } }, "Hapus")
         ]);
@@ -13836,15 +13851,15 @@ function TeamReportModal({ user, onClose }) {
               getVisibleAreas().map(a => h("option", { key: a.id, value: a.id }, a.name))))),
         h("div", { style: { background: "var(--accent-50)", borderRadius: 12, padding: "10px 12px", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", flexWrap: "wrap" } },
           h("p", { style: { fontSize: 12.5, color: "var(--navy-900)", flex: 1, minWidth: 180 } }, "Catat harian: tidak ada / ada pekerjaan pihak ke-3 per jalur, dan lihat siapa yang masuk atau tidak."),
-          h(Button, { variant: "outline", size: "sm", onClick: () => { teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes }); setShowDaily(true); } }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
+          h(Button, { variant: "outline", size: "sm", onClick: () => { teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder }); setShowDaily(true); } }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
         h("div", null,
           h("label", { className: "label" }, "Jalur kabel di laporan (pilih sesuai area di atas)"),
           h("div", { style: { border: "1px solid var(--line)", borderRadius: 12, padding: "8px 12px" } },
-            allRouteRows.map(r => routeRow(r)),
+            allRouteRows.map((r, i) => routeRow(r, i, allRouteRows.length)),
             h("div", { className: "flex", style: { gap: 8, marginTop: 6 } },
               h("input", { className: "input", value: newRoute, placeholder: "Tambah jalur kabel baru, mis. Interlink JTN - DC", onChange: e => setNewRoute(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); addRoute(); } } }),
               h(Button, { variant: "outline", size: "sm", onClick: addRoute }, "Tambah"))),
-          h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Nama jalur bisa diubah (Edit) atau dihapus dari daftar (Hapus). Pilihan jalur disimpan terpisah untuk tiap area.")),
+          h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Urutan daftar = urutan kolom di laporan; pindahkan dengan tombol \u25B2 \u25BC. Nama jalur bisa diubah (Edit) atau dihapus dari daftar (Hapus). Pilihan jalur disimpan terpisah untuk tiap area.")),
         field("Judul laporan", "title", true),
         field("Lokasi", "location", true),
         field("Kondisi BMH", "condition"),
