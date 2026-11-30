@@ -5373,16 +5373,80 @@ function kejadianDurasiLabel(start, end) {
   if (days > 0) parts.push(days + " hari");
   return parts.length ? parts.join(" ") : "Kurang dari 1 hari";
 }
+// ===== Gaya PDF seragam (sama dengan PDF Laporan Kegiatan Tim) untuk Laporan Kejadian, Izin/Cuti, dan Lembur =====
+// Kop di tiap halaman (logo kiri/kanan dari pengaturan Laporan Kegiatan Tim + judul + keterangan), footer tiap halaman
+// (tanggal & jam cetak | nomor halaman | judul), dan "Printed by" + catatan internal di bagian bawah halaman terakhir.
+function nitPdfChrome(doc, o) {
+  const cfg = teamReportCfgLoad();
+  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 14;
+  const LOGO = 16, GAP = 3;
+  const okImg = u => (u && /^data:image\//.test(u) ? u : null);
+  const logoL = okImg(cfg.logoLeft), logoR = okImg(cfg.logoRight);
+  const tx = M + (logoL ? LOGO + GAP : 0);
+  const tw = PW - 2 * M - (logoL ? LOGO + GAP : 0) - (logoR ? LOGO + GAP : 0);
+  const safe = t => teamReportPdfSafe(t);
+  doc.setFont("helvetica", "bold"); doc.setFontSize(12);
+  const titleLn = doc.splitTextToSize(safe(o.title), tw).slice(0, 2);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+  const subLn = [];
+  (o.lines || []).forEach(t => doc.splitTextToSize(safe(t), tw).forEach(x => subLn.push(x)));
+  const yTitle = 12, yLines0 = yTitle + (titleLn.length - 1) * 5 + 5.5;
+  const yEnd = Math.max(subLn.length ? yLines0 + (subLn.length - 1) * 4 : yTitle + (titleLn.length - 1) * 5, 7.5 + LOGO);
+  const startY = Math.max(25, yEnd + 3.5);
+  const drawn = new Set();
+  const logo = (url, x) => {
+    if (!url) return;
+    try {
+      const p = doc.getImageProperties(url);
+      const k = Math.min(LOGO / p.width, LOGO / p.height), w = p.width * k, h = p.height * k;
+      doc.addImage(url, p.fileType || "PNG", x + (LOGO - w) / 2, 7.5 + (LOGO - h) / 2, w, h);
+    } catch (e) {}
+  };
+  const ensureHead = pn => {
+    if (drawn.has(pn)) return;
+    drawn.add(pn);
+    logo(logoL, M); logo(logoR, PW - M - LOGO);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(15, 27, 51);
+    doc.text(titleLn, tx, yTitle);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(100, 116, 139);
+    subLn.forEach((t, i) => doc.text(t, tx, yLines0 + i * 4));
+    doc.setTextColor(0, 0, 0);
+  };
+  ensureHead(1);
+  return {
+    startY,
+    margin: { left: M, right: M, top: startY, bottom: 26 },
+    didDrawPage: d => ensureHead(d.pageNumber),
+    finish() {
+      const total = doc.getNumberOfPages();
+      const user = (typeof window !== "undefined" && window.__activeUser) || null;
+      const stamp = new Date().toLocaleString("en-US", { timeZone: "Asia/Makassar", year: "2-digit", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+      const right = safe(o.footer || o.title);
+      for (let p = 1; p <= total; p++) {
+        doc.setPage(p);
+        doc.setFont("times", "normal"); doc.setFontSize(8); doc.setTextColor(0, 0, 0);
+        doc.text(stamp, M, PH - 4);
+        doc.text(doc.splitTextToSize(right, (PW - 2 * M) * 0.6)[0] || "", PW - M, PH - 4, { align: "right" });
+        doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(110, 110, 110);
+        doc.text("Halaman " + p + " / " + total, PW / 2, PH - 4, { align: "center" });
+        if (p === total) {
+          const noteLn = doc.splitTextToSize(safe(teamReportPrintNote(null, user)), Math.min(PW - 2 * M, 150));
+          const yNote = PH - 9.5 - (noteLn.length - 1) * 3.2;
+          doc.setTextColor(0, 0, 0);
+          doc.setFont("helvetica", "bold"); doc.setFontSize(8);
+          doc.text(safe(teamReportPrintedBy(user, cfg)), M, yNote - 4);
+          doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+          doc.text(noteLn, M, yNote);
+        }
+      }
+    }
+  };
+}
 function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filterLabel = "") {
   const doc = new jspdf.jsPDF({
     orientation: "landscape"
   });
-  doc.setFontSize(14);
-  doc.setTextColor(15, 27, 51);
-  doc.text("Laporan Kejadian Patroli", 14, 15);
-  doc.setFontSize(9);
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Dibuat pada ${new Date().toLocaleString("id-ID")}${filterLabel ? " \u00b7 Status: " + filterLabel : ""} \u00b7 ${reports.length} tiket \u00b7 Urutan: terlama ke terbaru`, 14, 21);
+  const ui = nitPdfChrome(doc, { title: "Laporan Kejadian Patroli", lines: [`Dibuat pada ${new Date().toLocaleString("id-ID")}${filterLabel ? " \u00b7 Status: " + filterLabel : ""} \u00b7 ${reports.length} tiket \u00b7 Urutan: terlama ke terbaru`] });
   const ticketCell = k => [k.ticketId || "-", k.title || "", [k.category, KEJADIAN_PRIORITY_LABEL[k.priority] ? "Prioritas " + KEJADIAN_PRIORITY_LABEL[k.priority] : ""].filter(Boolean).join(" \u00b7 "), kejadianRouteNamesText(k) ? "Jalur OSP: " + kejadianRouteNamesText(k) : ""].filter(Boolean).join("\n");
   // Tabel 9 kolom seperti semula. Riwayat Penanganan yang panjang dipecah per kelompok update (batas tinggi
   // baris), dan SETIAP baris lanjutan mengulang info tiket (tiket, tanggal, waktu, pelapor, status, darurat,
@@ -5457,11 +5521,9 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
     });
   });
   doc.autoTable({
-    startY: 27,
-    margin: {
-      left: 14,
-      right: 14
-    },
+    startY: ui.startY,
+    margin: ui.margin,
+    didDrawPage: ui.didDrawPage,
     head: [["No", "Tiket", "Mulai & Durasi", "Pelapor", "Status", "Darurat", "Kronologi", "Lokasi", "Riwayat Penanganan"]],
     body,
     rowPageBreak: "avoid",
@@ -5508,6 +5570,7 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
       }
     }
   });
+  ui.finish();
   doc.save(`${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
@@ -17883,30 +17946,20 @@ function exportLeaveToPDF(list, month) {
   const sorted = leaveSortedList(list);
   const approvedDays = list.filter(l => l.status === LEAVE_STATUS.APPROVED).reduce((a, l) => a + leaveWeekdayCount(l), 0);
   const doc = new jspdf.jsPDF({ orientation: "landscape" });
-  doc.setFontSize(14);
-  doc.setTextColor(15, 27, 51);
-  doc.text(pdfSafeText("Laporan Izin / Cuti Karyawan"), 14, 15);
-  doc.setFontSize(9);
-  doc.setTextColor(100, 116, 139);
-  doc.text(pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total izin/cuti disetujui: ${approvedDays} hari kerja  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`), 14, 21);
+  const ui = nitPdfChrome(doc, { title: pdfSafeText("Laporan Izin / Cuti Karyawan"), lines: [pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total izin/cuti disetujui: ${approvedDays} hari kerja  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`)] });
   doc.autoTable({
-    margin: { left: 14, right: 14 },
+    margin: ui.margin,
+    didDrawPage: ui.didDrawPage,
     styles: { fontSize: 8, cellPadding: 2.5, lineColor: [214, 220, 229], lineWidth: 0.1 },
     headStyles: { fillColor: [15, 27, 51], textColor: 255, fontStyle: "bold" },
     alternateRowStyles: { fillColor: [244, 246, 249] },
     rowPageBreak: "avoid",
-    startY: 26,
+    startY: ui.startY,
     head: [["No", "Nama", "Tanggal", "Hari Kerja", "Alasan", "Status", "Diputuskan Oleh"]],
     body: sorted.map((l, i) => [i + 1, pdfSafeText(l.userName || "-"), leaveRangeText(l), leaveWeekdayCount(l) + " hari", pdfSafeText(l.reason || ""), LEAVE_STATUS_LABEL_ID[l.status] || l.status, pdfSafeText(l.decidedBy || "-")]),
     columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 38 }, 2: { cellWidth: 46 }, 3: { cellWidth: 20 }, 5: { cellWidth: 22 }, 6: { cellWidth: 32 } }
   });
-  const pages = doc.getNumberOfPages();
-  for (let i = 1; i <= pages; i++) {
-    doc.setPage(i);
-    doc.setFontSize(8);
-    doc.setTextColor(120, 130, 145);
-    doc.text(`Halaman ${i} dari ${pages}`, doc.internal.pageSize.getWidth() - 14, doc.internal.pageSize.getHeight() - 8, { align: "right" });
-  }
+  ui.finish();
   doc.save(`izin-cuti-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.pdf`);
 }
 function LeaveExportModal({ list, fmt, onClose, onExport }) {
@@ -24643,14 +24696,10 @@ function exportOvertimeToPDF(list, month, who) {
   const recap = overtimeRecapRows(list);
   const totalApprovedMin = recap.reduce((a, r) => a + r.minutes, 0);
   const doc = new jspdf.jsPDF({ orientation: "landscape" });
-  doc.setFontSize(14);
-  doc.setTextColor(15, 27, 51);
-  doc.text(pdfSafeText("Laporan Lembur" + (who ? " - " + who : " Karyawan")), 14, 15);
-  doc.setFontSize(9);
-  doc.setTextColor(100, 116, 139);
-  doc.text(pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total lembur disetujui: ${totalApprovedMin ? formatOvertimeDuration(totalApprovedMin) : "0 jam"}  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`), 14, 21);
+  const ui = nitPdfChrome(doc, { title: pdfSafeText("Laporan Lembur" + (who ? " - " + who : " Karyawan")), lines: [pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total lembur disetujui: ${totalApprovedMin ? formatOvertimeDuration(totalApprovedMin) : "0 jam"}  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`)] });
   const common = {
-    margin: { left: 14, right: 14 },
+    margin: ui.margin,
+    didDrawPage: ui.didDrawPage,
     styles: { fontSize: 8, cellPadding: 2.5, lineColor: [214, 220, 229], lineWidth: 0.1 },
     headStyles: { fillColor: [15, 27, 51], textColor: 255, fontStyle: "bold" },
     alternateRowStyles: { fillColor: [244, 246, 249] },
@@ -24659,14 +24708,14 @@ function exportOvertimeToPDF(list, month, who) {
   if (!who) {
     doc.autoTable({
       ...common,
-      startY: 26,
+      startY: ui.startY,
       head: [["No", "Nama", "Disetujui (x)", "Total Jam Disetujui", "Menunggu (x)", "Ditolak (x)"]],
       body: [...recap.map((r, i) => [i + 1, pdfSafeText(r.name), r.approved, formatOvertimeDuration(r.minutes), r.pending, r.rejected]), ["", "TOTAL", recap.reduce((a, r) => a + r.approved, 0), totalApprovedMin ? formatOvertimeDuration(totalApprovedMin) : "0 jam", recap.reduce((a, r) => a + r.pending, 0), recap.reduce((a, r) => a + r.rejected, 0)]],
       columnStyles: { 0: { cellWidth: 12 }, 2: { halign: "center" }, 4: { halign: "center" }, 5: { halign: "center" } },
       didParseCell: d => { if (d.section === "body" && d.row.index === recap.length) d.cell.styles.fontStyle = "bold"; }
     });
   }
-  const startY = (!who && doc.lastAutoTable ? doc.lastAutoTable.finalY + 8 : 26);
+  const startY = (!who && doc.lastAutoTable ? doc.lastAutoTable.finalY + 8 : ui.startY);
   doc.autoTable({
     ...common,
     startY,
@@ -24677,13 +24726,7 @@ function exportOvertimeToPDF(list, month, who) {
     }),
     columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 24 }, 2: { cellWidth: 38 }, 3: { cellWidth: 32 }, 4: { cellWidth: 24 }, 6: { cellWidth: 22 }, 7: { cellWidth: 32 } }
   });
-  const pages = doc.getNumberOfPages();
-  for (let i = 1; i <= pages; i++) {
-    doc.setPage(i);
-    doc.setFontSize(8);
-    doc.setTextColor(120, 130, 145);
-    doc.text(`Halaman ${i} dari ${pages}`, doc.internal.pageSize.getWidth() - 14, doc.internal.pageSize.getHeight() - 8, { align: "right" });
-  }
+  ui.finish();
   doc.save(`lembur${who ? "-" + String(who).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.pdf`);
 }
 function OvertimeTableRow({ ot, empTotal, canDecide, canRemove, busy, onDecide, onRemove }) {
