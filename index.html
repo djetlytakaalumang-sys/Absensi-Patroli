@@ -1877,6 +1877,7 @@ async function _initFirestoreOnce() {
       });
     }
     subscribeSettings();
+    subscribeTeamRoutes();
   });
   // LEMBUR: koleksi kecil & terpisah. Dipasang SETELAH login (tidak menahan layar login, tidak ikut
   // listener utama), di semua perangkat. Admin/Viewer memantau semua data lembur (400 terbaru);
@@ -9456,7 +9457,14 @@ function IncidentReportModal({
   const [priority, setPriority] = useState("sedang");
   const [darurat, setDarurat] = useState(false);
   const [routeKey, setRouteKey] = useState("");
-  const routeOptions = teamReportAllRoutes(teamReportCfgLoad()); // jalur yang sama dengan kolom di Laporan Kegiatan Tim
+  const [, setRouteTick] = useState(0);
+  useEffect(() => {
+    const fn = () => setRouteTick(t => t + 1);
+    window.addEventListener("nit-team-routes-updated", fn);
+    return () => window.removeEventListener("nit-team-routes-updated", fn);
+  }, []);
+  const routeOptions = teamReportRouteOptionsForUser(user); // jalur yang sama dengan kolom di Laporan Kegiatan Tim
+  const routeKeyOk = routeOptions.some(r => r.key === routeKey) ? routeKey : ""; // jalur yang sudah dihapus tidak ikut terkirim
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   async function handleSubmit(e) {
@@ -9480,8 +9488,8 @@ function IncidentReportModal({
         category,
         priority,
         darurat,
-        routeKey: routeKey || null,
-        routeName: routeKey ? (routeOptions.find(r => r.key === routeKey) || {}).name || null : null
+        routeKey: routeKeyOk || null,
+        routeName: routeKeyOk ? (routeOptions.find(r => r.key === routeKeyOk) || {}).name || null : null
       });
       onSaved();
     } catch (err) {
@@ -9615,7 +9623,7 @@ function IncidentReportModal({
     }
   }, "(opsional)")), /*#__PURE__*/React.createElement("select", {
     className: "input",
-    value: routeKey,
+    value: routeKeyOk,
     onChange: e => setRouteKey(e.target.value)
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
@@ -12884,6 +12892,55 @@ function teamReportCfgLoad() {
 function teamReportCfgSave(cfg) {
   try { localStorage.setItem("nit_team_report_cfg", JSON.stringify(cfg)); } catch (e) {}
 }
+// ===== Daftar jalur (tambah / edit / hapus / centang) disinkronkan lewat Firestore: settings/teamReportRoutes =====
+// localStorage tetap dipakai sebagai cache, jadi semua form lain (Lapor Kejadian, laporan harian) tetap membaca teamReportCfgLoad().
+function teamRoutesNorm(c) {
+  c = c || {};
+  return { routes: c.routes || {}, customRoutes: c.customRoutes || [], routeNames: c.routeNames || {}, hiddenRoutes: c.hiddenRoutes || [] };
+}
+function teamRoutesApplyRemote(data) {
+  const n = teamRoutesNorm(data);
+  window.__teamRoutesRemoteJson = JSON.stringify(n);
+  try {
+    const st = JSON.parse(localStorage.getItem("nit_team_report_cfg") || "{}");
+    localStorage.setItem("nit_team_report_cfg", JSON.stringify({ ...st, ...n }));
+  } catch (e) {}
+  try { window.dispatchEvent(new Event("nit-team-routes-updated")); } catch (e) {}
+}
+function teamRoutesPush(c) {
+  const n = teamRoutesNorm(c);
+  const json = JSON.stringify(n);
+  if (json === window.__teamRoutesRemoteJson) return;
+  window.__teamRoutesRemoteJson = json;
+  try {
+    db.collection(COL.SETTINGS).doc("teamReportRoutes").set(n).catch(e => console.warn("Gagal menyimpan daftar jalur ke server:", e && e.message));
+  } catch (e) {}
+}
+function subscribeTeamRoutes() {
+  try {
+    db.collection(COL.SETTINGS).doc("teamReportRoutes").onSnapshot(snap => {
+      window.__teamRoutesRetry = 3000;
+      if (snap.metadata && snap.metadata.hasPendingWrites) return; // perubahan dari perangkat ini sendiri
+      if (snap.exists) teamRoutesApplyRemote(snap.data());
+      else window.__teamRoutesRemoteJson = null; // belum pernah disimpan ke server: pakai pengaturan lokal
+    }, err => {
+      console.warn("Listener daftar jalur terputus (" + err.message + ")");
+      const d = window.__teamRoutesRetry || 3000;
+      setTimeout(subscribeTeamRoutes, d);
+      window.__teamRoutesRetry = Math.min(d * 2, 60000);
+    });
+  } catch (e) {}
+}
+// Jalur yang tampil di form Lapor Kejadian: sama dengan jalur yang dicentang untuk area pelapor di Laporan Kegiatan Tim.
+function teamReportRouteOptionsForUser(user) {
+  const cfg = teamReportCfgLoad();
+  const all = teamReportAllRoutes(cfg);
+  let areaId = null;
+  try { areaId = user ? getAreaIdOfUser(user.id) : null; } catch (e) {}
+  const keys = teamReportSelectedKeys(cfg, areaId);
+  const chosen = all.filter(x => keys.includes(x.key));
+  return chosen.length ? chosen : all;
+}
 function teamReportParafKey(user) { return "nit_paraf_" + (user ? user.id : "x"); }
 // Lima penanda tangan: [0] Dibuat oleh (otomatis akun pembuat), [1] Diperiksa, [2] Mengetahui, [3] Mengetahui, [4] Menyetujui.
 function teamReportSigners(cfg, user) {
@@ -13675,10 +13732,18 @@ function TeamReportModal({ user, onClose }) {
     setNewRoute("");
   };
   const [editKey, setEditKey] = useState(null);
+  const routesFirstRun = useRef(true);
   // daftar jalur (tambah / edit / hapus / centang) langsung disimpan supaya form lain (mis. Lapor Kejadian) ikut berubah
   useEffect(() => {
     teamReportCfgSave({ ...(() => { try { return JSON.parse(localStorage.getItem("nit_team_report_cfg") || "{}"); } catch (e) { return {}; } })(), routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes });
+    if (routesFirstRun.current) { routesFirstRun.current = false; return; } // saat form baru dibuka jangan menimpa data server
+    teamRoutesPush(cfg);
   }, [cfg.routes, cfg.customRoutes, cfg.routeNames, cfg.hiddenRoutes]);
+  useEffect(() => {
+    const fn = () => { const c = teamReportCfgLoad(); setCfg(p => ({ ...p, routes: c.routes, customRoutes: c.customRoutes, routeNames: c.routeNames, hiddenRoutes: c.hiddenRoutes })); };
+    window.addEventListener("nit-team-routes-updated", fn);
+    return () => window.removeEventListener("nit-team-routes-updated", fn);
+  }, []);
   const [editVal, setEditVal] = useState("");
   const startEdit = r => { setEditKey(r.key); setEditVal(r.name); };
   const saveEdit = () => {
