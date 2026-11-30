@@ -12929,6 +12929,7 @@ const TEAM_REPORT_DEFAULTS = {
   headerLeft: "", // teks kiri paling atas halaman 1 PDF (kosong = tanggal & jam cetak otomatis)
   logoLeft: "", // logo PNG kiri (data URL) di samping judul laporan
   logoRight: "", // logo PNG kanan, ukuran sama dengan logo kiri
+  printedBy: "", // teks "Printed by" di bawah laporan (kosong = otomatis: NAMA AKUN - jabatan)
   headerRight: "", // teks kanan paling atas halaman 1 PDF (kosong = otomatis: judul + area + bulan)
   notes: "Jalur Segment Manado : STO PNK- Manado Centrum - STO bahu- CLS Malalayang - BMH IGG\nJalur IGG Line 1 dan Line 2\nJalur FO  Segment minut : BMH SEA-US - CLS Kauditan- STO Kauditan- STO AMD- STO PNK\nJalur SEA -USE line 1 Dan line 2\nJalur FO  OSP TELIN Segmen: BMH BIFROST CLS Manado -Minahasa -STO Manado Centrum - Paniki- STO  AMD- CLS Kauditan\nJalur OSP TELIN Segment 1,Segment 2 dan Segment 3",
   // Baris atas: Dibuat oleh (nama diisi otomatis dari akun pembuat) & Diperiksa. Baris bawah: Mengetahui, Mengetahui, Menyetujui
@@ -12950,7 +12951,7 @@ function teamReportCfgLoad() {
 }
 // Pengaturan isi laporan (judul, lokasi, header, catatan jalur, penanda tangan, dibuat oleh) disimpan PER AREA di server,
 // supaya tetap ada setelah ditutup dan bisa dipakai di perangkat lain. Dokumen: settings/teamReportCfg_<areaKey>.
-const TEAM_REPORT_AREA_CFG_FIELDS = ["title", "location", "condition", "headerLeft", "headerRight", "logoLeft", "logoRight", "notes", "signers", "signer"];
+const TEAM_REPORT_AREA_CFG_FIELDS = ["title", "location", "condition", "headerLeft", "headerRight", "logoLeft", "logoRight", "notes", "signers", "signer", "printedBy"];
 async function teamReportAreaCfgLoad(areaKey) {
   const snap = await withTimeout(db.collection(COL.SETTINGS).doc("teamReportCfg_" + areaKey).get(), 15000, "Gagal memuat pengaturan laporan");
   return snap.exists ? snap.data() : null;
@@ -13214,10 +13215,13 @@ function teamReportPrintNote(areaId, user) {
   } catch (e) {}
   return "Dokumen ini dan informasi yang terkandung di dalamnya hanya dipergunakan untuk kepentingan internal " + (nm || "Connectivity Operation") + ". Setiap perbuatan atau tindakan, apapun cara dan bentuknya, yang mengakibatkan kandungan informasi tersebut diketahui oleh pihak-pihak yang tidak berhak dapat dikenai sanksi indisipliner dan/atau sanksi hukum.";
 }
-function teamReportPrintedBy(user) {
-  // hanya nama pencetak (tanpa username/NIK)
+function teamReportPrintedBy(user, cfg) {
+  // teks bebas dari pengaturan laporan; kosong = otomatis nama pencetak + jabatan (tanpa username)
+  const custom = String((cfg && cfg.printedBy) || "").trim();
+  if (custom) return /^printed by/i.test(custom) ? custom : "Printed by : " + custom;
   const nm = String((user && user.name) || "").trim().toUpperCase();
-  return "Printed by : " + nm;
+  const jb = String((user && user.position) || "").trim();
+  return "Printed by : " + nm + (jb ? " - " + jb : "");
 }
 async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   if (!window.ExcelJS) throw new Error("Pustaka Excel belum termuat. Periksa koneksi internet lalu coba lagi.");
@@ -13266,6 +13270,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     if (xLogoR) await addLogo(xLogoR, cM - 1, Math.max(0, (COLS[cM - 1].w * 7 + 5 - LOGO_PX - 2) / (COLS[cM - 1].w * 7 + 5)));
   }
   const SIGNERS = teamReportSigners(cfg, user);
+  const PARAF_NAME = String(cfg.signer || (user && user.name) || "").trim(); // nama di kolom PARAF (terpisah dari kotak "Dibuat oleh" di tanda tangan)
   const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...TEAM_REPORT_SEGMENTS.map(s => s.head), "KETERANGAN", "PETUGAS", "PARAF"];
   const hr = ws.getRow(4);
   hr.height = 7.5;
@@ -13381,7 +13386,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     // paraf: gambar paraf pembuat + nama pembuat di baris terakhir (seperti contoh)
     ws.mergeCells(r0, cM, r0 + BLOCK - 2, cM);
     const sc = ws.getCell(r0 + BLOCK - 1, cM);
-    sc.value = SIGNERS[0].name;
+    sc.value = PARAF_NAME;
     sc.font = FONT;
     sc.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     const rowPx = ptToPx(ROW_PT);
@@ -13433,7 +13438,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   {
     r0 += 1;
     ws.mergeCells(r0, 1, r0, cM);
-    const pb = ws.getCell(r0, 1); pb.value = teamReportPrintedBy(user); pb.font = { ...FONT, size: 7, bold: true }; pb.alignment = { horizontal: "left", vertical: "middle" };
+    const pb = ws.getCell(r0, 1); pb.value = teamReportPrintedBy(user, cfg); pb.font = { ...FONT, size: 7, bold: true }; pb.alignment = { horizontal: "left", vertical: "middle" };
     ws.getRow(r0).height = 11;
     // lebar catatan dibatasi (~40% lebar tabel) supaya terbungkus 3 baris pendek seperti contoh, tidak memanjang satu halaman penuh
     const totW = COLS.reduce((a, c) => a + c.w, 0);
@@ -13599,6 +13604,7 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   let FS = 7; const PAD = 1.5; // ukuran font dipilih otomatis (di bawah) supaya 5 tanggal muat dalam 1 halaman
   const segList = TEAM_REPORT_SEGMENTS.slice(); // jalur kabel sesuai pilihan di form
   const SIGNERS = teamReportSigners(cfg, user);
+  const PARAF_NAME = String(cfg.signer || (user && user.name) || "").trim(); // nama di kolom PARAF (terpisah dari kotak "Dibuat oleh" di tanda tangan)
   const segW = Math.max(18, Math.min(60, Math.floor(((PW - 2 * M) - 7 - 15 - 16 - 28 - 22 - 15) * 100 / Math.max(1, segList.length)) / 100)); // lebar kolom jalur mengisi sisa lebar halaman
   const widths = [7, 15, 16, ...segList.map(() => segW), 28, 22, 15];
   const iKet = 3 + segList.length, iPet = iKet + 1, iParaf = iPet + 1; // kolom PARAF: paraf + nama pembuat laporan (Dibuat oleh)
@@ -13695,7 +13701,7 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
           try { doc.addImage(parafUrl, "PNG", c.x + (c.width - iw) / 2, c.y + 1, iw, ih); } catch (er) {}
         }
         doc.setFont("helvetica", "normal"); doc.setFontSize(FS); doc.setTextColor(0, 0, 0);
-        const nm = teamReportPdfSafe(SIGNERS[0].name);
+        const nm = teamReportPdfSafe(PARAF_NAME);
         const nmLines = doc.splitTextToSize(nm, c.width - 2).slice(0, 3);
         doc.text(nmLines, c.x + c.width / 2, c.y + c.height - 1.6 - (nmLines.length - 1) * FS * 0.3528 * 1.2, { align: "center" });
       }
@@ -13745,7 +13751,7 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   {
     doc.setTextColor(0, 0, 0);
     doc.setFont("helvetica", "bold"); doc.setFontSize(8);
-    doc.text(teamReportPdfSafe(teamReportPrintedBy(user)), M, y);
+    doc.text(teamReportPdfSafe(teamReportPrintedBy(user, cfg)), M, y);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
     doc.text(doc.splitTextToSize(teamReportPdfSafe(teamReportPrintNote(areaId, user)), Math.min(PW - 2 * M, 150)), M, y + 4);
   }
@@ -13932,7 +13938,7 @@ function TeamReportModal({ user, onClose }) {
     try {
       const cutoff = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
       if (`${monthKey}-01` < cutoff && !oldRecordsCache[monthKey]) await ensureRecordsForMonthLoaded(monthKey);
-      teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, headerLeft: cfg.headerLeft, headerRight: cfg.headerRight, logoLeft: cfg.logoLeft, logoRight: cfg.logoRight, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder });
+      teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, headerLeft: cfg.headerLeft, headerRight: cfg.headerRight, logoLeft: cfg.logoLeft, logoRight: cfg.logoRight, notes: cfg.notes, signers: cfg.signers, printedBy: cfg.printedBy, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder });
       if (kind === "pdf") await exportTeamActivityReportPDF({ monthKey, areaId, cfg, user });
       else await exportTeamActivityReport({ monthKey, areaId, cfg, user });
       onClose();
@@ -14072,7 +14078,7 @@ function TeamReportModal({ user, onClose }) {
               getVisibleAreas().map(a => h("option", { key: a.id, value: a.id }, a.name))))),
         h("div", { style: { background: "var(--accent-50)", borderRadius: 12, padding: "10px 12px", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", flexWrap: "wrap" } },
           h("p", { style: { fontSize: 12.5, color: "var(--navy-900)", flex: 1, minWidth: 180 } }, "Catat harian: tidak ada / ada pekerjaan pihak ke-3 per jalur, dan lihat siapa yang masuk atau tidak."),
-          h(Button, { variant: "outline", size: "sm", onClick: () => { teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, headerLeft: cfg.headerLeft, headerRight: cfg.headerRight, logoLeft: cfg.logoLeft, logoRight: cfg.logoRight, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder }); setShowDaily(true); } }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
+          h(Button, { variant: "outline", size: "sm", onClick: () => { teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, headerLeft: cfg.headerLeft, headerRight: cfg.headerRight, logoLeft: cfg.logoLeft, logoRight: cfg.logoRight, notes: cfg.notes, signers: cfg.signers, printedBy: cfg.printedBy, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder }); setShowDaily(true); } }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
         h("div", null,
           h("label", { className: "label" }, "Jalur kabel di laporan (pilih sesuai area di atas)"),
           h("div", { style: { border: "1px solid var(--line)", borderRadius: 12, padding: "8px 12px" } },
@@ -14102,7 +14108,8 @@ function TeamReportModal({ user, onClose }) {
               h("input", { className: "input", value: sg.role, placeholder: "Peran", onChange: e => updSigner(i, "role", e.target.value) }),
               h("input", { className: "input", value: sg.name, placeholder: i === 0 ? "Otomatis: nama pembuat" : "Nama", onChange: e => updSigner(i, "name", e.target.value) }),
               h("input", { className: "input", value: sg.title, placeholder: "Jabatan / NIK", onChange: e => updSigner(i, "title", e.target.value) }))))),
-        field("Dibuat oleh (nama pembuat laporan, diisi otomatis dari akun)", "signer"),
+        field("Nama di kolom PARAF (pembuat laporan, diisi otomatis dari akun) - terpisah dari kotak \"Dibuat oleh\" di atas", "signer"),
+        field("Teks \"Printed by\" di bawah laporan (kosong = otomatis: nama akun pencetak - jabatan; boleh diisi mis. RIVALDO WALEAN - NIK 123456)", "printedBy"),
         h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
           h(Button, { variant: "outline", size: "sm", onClick: saveCfg, disabled: cfgSaving || viewerOnly }, cfgSaving ? "Menyimpan\u2026" : h(React.Fragment, null, h(Icon, { name: "save", size: 14 }), " Simpan pengaturan laporan")),
           cfgMsg && h("span", { style: { fontSize: 12, fontWeight: 600, color: cfgMsg.ok ? "var(--green)" : "var(--red)" } }, cfgMsg.t),
