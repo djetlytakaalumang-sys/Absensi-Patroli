@@ -17048,7 +17048,39 @@ function PatrolPage({
       padding: "10px 14px",
       borderRadius: 10
     }
-  }, clockSkewToast), showIncidentModal && /*#__PURE__*/React.createElement(IncidentReportModal, {
+  }, clockSkewToast), isLeader && teamReports.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "card",
+    style: {
+      padding: 20,
+      marginBottom: 20
+    }
+  }, /*#__PURE__*/React.createElement("h2", {
+    style: {
+      fontSize: 14,
+      fontWeight: 700,
+      color: "var(--navy-900)",
+      marginBottom: 4
+    }
+  }, "Laporan Kejadian Tim"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement(KejadianSortSelect, {
+    value: kejadianSort,
+    onChange: setKejadianSort
+  })), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--t-faint)",
+      marginBottom: 12
+    }
+  }, "Sebagai Leader Team, Anda bisa memproses, mengupdate, dan menyelesaikan laporan anggota tim."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, teamReports.map(k => /*#__PURE__*/React.createElement(MyKejadianItem, { key: k.id, k: k, user: user })))), showIncidentModal && /*#__PURE__*/React.createElement(IncidentReportModal, {
     user: user,
     onClose: () => setShowIncidentModal(false),
     onSaved: () => {
@@ -17447,39 +17479,7 @@ function PatrolPage({
       flexDirection: "column",
       gap: 8
     }
-  }, myReports.map(k => /*#__PURE__*/React.createElement(MyKejadianItem, { key: k.id, k: k, user: user })))), isLeader && /*#__PURE__*/React.createElement(LeaderTeamReportCard, { user: user }), isLeader && teamReports.length > 0 && /*#__PURE__*/React.createElement("div", {
-    className: "card",
-    style: {
-      padding: 20,
-      marginTop: 20
-    }
-  }, /*#__PURE__*/React.createElement("h2", {
-    style: {
-      fontSize: 14,
-      fontWeight: 700,
-      color: "var(--navy-900)",
-      marginBottom: 4
-    }
-  }, "Laporan Kejadian Tim"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      marginBottom: 8
-    }
-  }, /*#__PURE__*/React.createElement(KejadianSortSelect, {
-    value: kejadianSort,
-    onChange: setKejadianSort
-  })), /*#__PURE__*/React.createElement("p", {
-    style: {
-      fontSize: 12,
-      color: "var(--t-faint)",
-      marginBottom: 12
-    }
-  }, "Sebagai Leader Team, Anda bisa memproses, mengupdate, dan menyelesaikan laporan anggota tim."), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      flexDirection: "column",
-      gap: 8
-    }
-  }, teamReports.map(k => /*#__PURE__*/React.createElement(MyKejadianItem, { key: k.id, k: k, user: user })))));
+  }, myReports.map(k => /*#__PURE__*/React.createElement(MyKejadianItem, { key: k.id, k: k, user: user })))), isLeader && /*#__PURE__*/React.createElement(LeaderTeamReportCard, { user: user }));
 }
 function EmployeesPage() {
   useStoreSync();
