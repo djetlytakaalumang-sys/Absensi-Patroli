@@ -13205,14 +13205,14 @@ function teamReportThirdItems(list, ms, foList) {
   return items.map((t, i) => (i + 1) + ". " + t);
 }
 // Catatan kaki "Printed by" di bagian paling bawah laporan (setelah tanda tangan).
-// Nama area (bukan "TELKOM") disebut di catatan; kalau laporan semua area, pakai area utama pembuat, lalu cadangan "TELKOM".
+// Nama area disebut di catatan; kalau laporan semua area, pakai area utama pembuat, lalu cadangan "Connectivity Operation".
 function teamReportPrintNote(areaId, user) {
   let nm = "";
   try {
     const aid = areaId && areaId !== "all" ? areaId : (user ? getAreaIdOfUser(user.id) : null);
     nm = aid ? String(getAreaName(aid) || "").trim() : "";
   } catch (e) {}
-  return "Dokumen ini dan informasi yang terkandung di dalamnya hanya dipergunakan untuk kepentingan internal " + (nm || "TELKOM") + ". Setiap perbuatan atau tindakan, apapun cara dan bentuknya, yang mengakibatkan kandungan informasi tersebut diketahui oleh pihak-pihak yang tidak berhak dapat dikenai sanksi indisipliner dan/atau sanksi hukum.";
+  return "Dokumen ini dan informasi yang terkandung di dalamnya hanya dipergunakan untuk kepentingan internal " + (nm || "Connectivity Operation") + ". Setiap perbuatan atau tindakan, apapun cara dan bentuknya, yang mengakibatkan kandungan informasi tersebut diketahui oleh pihak-pihak yang tidak berhak dapat dikenai sanksi indisipliner dan/atau sanksi hukum.";
 }
 function teamReportPrintedBy(user) {
   // hanya nama pencetak (tanpa username/NIK)
