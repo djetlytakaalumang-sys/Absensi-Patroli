@@ -13135,6 +13135,432 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   return days.length;
 }
 
+
+
+/* ======================= LAPORAN KEGIATAN TIM — VERSI PDF (model sama dengan Excel) ======================= */
+
+function teamReportPdfSafe(t) {
+
+  return String(t == null ? "" : t).replace(/[\u2012-\u2015]/g, "-").replace(/\u2026/g, "...").replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "");
+
+}
+
+// Isi satu hari: keterangan (FO Cut, kejadian lain, pekerjaan pihak ke-3, izin/cuti), petugas masuk/tidak masuk, dan teks tiap jalur.
+
+function teamReportDayEntry(d, areaId, manualFor, cfg) {
+
+  const statusLbl = k => KEJADIAN_STATUS_LABEL[k.status] || k.status || "";
+
+  const firstLine = k => k.title || String(k.note || "").split("\n")[0].slice(0, 60);
+
+  const thirdByKey = {}, foByKey = {}, foAll = [], others = [];
+
+  d.kejadian.forEach(k => {
+
+    const key = teamReportSegmentOf(k);
+
+    if (teamReportIsFoCut(k)) { foAll.push(k); if (key) (foByKey[key] = foByKey[key] || []).push(k); }
+
+    else if (k.category === "Pekerjaan Pihak Ketiga" && key) (thirdByKey[key] = thirdByKey[key] || []).push(k);
+
+    else others.push(k);
+
+  });
+
+  const man = manualFor(d.date);
+
+  const manSeg = k => (man && man.segs && man.segs[k]) || null;
+
+  const ket = [];
+
+  foAll.forEach(k => ket.push({ t: "FO CUT: " + firstLine(k) + (k.darurat ? " (DARURAT)" : "") + " - " + statusLbl(k), red: true, bold: true }));
+
+  others.forEach(k => ket.push({ t: "Kejadian (" + (k.category || "-") + "): " + firstLine(k) + " - " + statusLbl(k) }));
+
+  const grouped = {};
+
+  d.leaves.forEach(l => { grouped[l.name] = l; });
+
+  Object.values(grouped).forEach(l => ket.push({ t: "Izin/Cuti: " + l.name + (l.from !== l.to ? " (" + teamReportDdMm(l.from) + " s/d " + teamReportDdMm(l.to) + ")" : "") }));
+
+  if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
+
+  TEAM_REPORT_SEGMENTS.forEach(seg => {
+
+    (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + firstLine(k), bold: true }));
+
+    const ms = manSeg(seg.key);
+
+    if (ms && ms.ada) ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (String(ms.note || "").trim() || "ada pekerjaan (tanpa keterangan)"), bold: true });
+
+  });
+
+  const att = teamReportAttendance(d.date, areaId);
+
+  if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
+
+  const pet = [{ t: "Masuk (" + att.hadir.length + "):", bold: true }];
+
+  att.hadir.forEach(x => pet.push({ t: x.name + (x.tag ? " (" + x.tag + ")" : "") }));
+
+  if (att.tidak.length) {
+
+    pet.push({ t: "Tidak masuk (" + att.tidak.length + "):", bold: true, red: true });
+
+    att.tidak.forEach(x => pet.push({ t: x.name + " - " + x.tag, italic: true, red: true }));
+
+  }
+
+  const start = d.start || "-", end = d.end || "-";
+
+  const segs = {};
+
+  TEAM_REPORT_SEGMENTS.forEach(seg => {
+
+    const third = !!(thirdByKey[seg.key] && thirdByKey[seg.key].length) || !!(manSeg(seg.key) && manSeg(seg.key).ada);
+
+    const fo = !!foByKey[seg.key];
+
+    const lines = seg.galvanis ? [
+
+      { t: fo ? "TERJADI FO CUT di jalur " + seg.short + " (lihat Keterangan)" : "Patroli rutin sepanjang jalur " + seg.label + " terpantau aman.", red: fo, bold: fo },
+
+      { t: third ? "Terpantau ada pekerjaan pihak ketiga di jalur " + seg.short : "tidak ada aktifitas pekerjaan pihak ke 3 di jalur " + seg.short, bold: third },
+
+      { t: "jalur galvanis terpantau aman" },
+
+      { t: "jalur fo masih dalam pengawalan dan terpantau aman." }
+
+    ] : [
+
+      { t: fo ? "TERJADI FO CUT di jalur " + seg.short + " (lihat Keterangan)" : "Patroli rutin jalur " + seg.label + " terpantau aman.", red: fo, bold: fo },
+
+      { t: third ? "Terdapat pekerjaan pihak ketiga di jalur fo." : "tidak ditemukan adanya pekerjaan pihak ketiga di jalur fo.", bold: third },
+
+      { t: "jalur fo masih dalam pengawalan dan terpantau aman." }
+
+    ];
+
+    lines.push({ t: "Mulai patroli : " + start }, { t: "Selesai patroli : " + end });
+
+    segs[seg.key] = lines;
+
+  });
+
+  return { ket, pet, segs, condition: (man && man.condition) || cfg.condition };
+
+}
+
+function teamReportPdfRich(doc, items, w, fs, draw, x, y, h) {
+
+  const lh = fs * 0.3528 * 1.22;
+
+  const lines = [];
+
+  items.forEach(it => {
+
+    doc.setFont("helvetica", it.bold ? "bold" : it.italic ? "italic" : "normal");
+
+    doc.setFontSize(fs);
+
+    doc.splitTextToSize(teamReportPdfSafe(it.t), w).forEach(l => lines.push({ l, it }));
+
+  });
+
+  const total = lines.length * lh;
+
+  if (!draw) return total;
+
+  let cy = y + Math.max(0.8, (h - total) / 2) + fs * 0.3528 * 0.85;
+
+  lines.forEach(({ l, it }) => {
+
+    doc.setFont("helvetica", it.bold ? "bold" : it.italic ? "italic" : "normal");
+
+    doc.setFontSize(fs);
+
+    if (it.red) doc.setTextColor(192, 0, 0); else doc.setTextColor(0, 0, 0);
+
+    doc.text(l, x, cy);
+
+    cy += lh;
+
+  });
+
+  doc.setTextColor(0, 0, 0);
+
+  return total;
+
+}
+
+async function exportTeamActivityReportPDF({ monthKey, areaId, cfg, user }) {
+
+  if (!window.jspdf || !window.jspdf.jsPDF) throw new Error("Pustaka PDF belum termuat. Periksa koneksi internet lalu coba lagi.");
+
+  const manual = await teamDailyLoad(monthKey);
+
+  const areaKey = areaId || "all";
+
+  const manualFor = date => { const m = manual[date]; return m ? (m[areaKey] || m.all || null) : null; };
+
+  const days = buildTeamReportDays(monthKey, areaId, Object.keys(manual).filter(dt => manualFor(dt)));
+
+  if (!days.length) throw new Error("Belum ada data patroli, presensi, laporan kejadian, atau izin/cuti pada bulan tersebut.");
+
+  const monthLabel = new Date(monthKey + "-01T00:00:00").toLocaleDateString("id-ID", { month: "long", year: "numeric" }).toUpperCase();
+
+  const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+
+  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 7;
+
+  const FS = 6.2, PAD = 1.2;
+
+  const segList = TEAM_REPORT_SEGMENTS.filter(sg => sg.key !== "osp2"); // kolom "OSP TELIN RUAS 2" disembunyikan seperti di contoh Excel
+
+  const widths = [7, 15, 17, ...segList.map(() => 32), 27, 40, 33, 16];
+
+  const iGambar = 3 + segList.length, iKet = iGambar + 1, iPet = iKet + 1, iParaf = iPet + 1;
+
+  let parafUrl = null;
+
+  try { parafUrl = localStorage.getItem(teamReportParafKey(user)); } catch (e) {}
+
+  const parafIm = parafUrl && /^data:image\//.test(parafUrl) ? await teamReportLoadImage(parafUrl) : null;
+
+  const signer = teamReportPdfSafe((cfg.signer || (user && user.name) || "").trim());
+
+  // siapkan data tiap hari (+ muat foto kejadian)
+
+  const meta = [];
+
+  for (const d of days) {
+
+    const e = teamReportDayEntry(d, areaId, manualFor, cfg);
+
+    const photoUrls = d.kejadian.map(k => k.photo).filter(p => typeof p === "string" && /^data:image\//.test(p)).slice(0, 4);
+
+    const photos = [];
+
+    for (const u of photoUrls) { const im = await teamReportLoadImage(u); if (im) photos.push({ url: u, w: im.width, h: im.height }); }
+
+    // tinggi baris = yang paling tinggi di antara kolom berisi teks (tiap jalur, keterangan, petugas) / foto
+
+    let need = 14;
+
+    segList.forEach((sg, i) => { need = Math.max(need, teamReportPdfRich(doc, e.segs[sg.key], widths[3 + i] - 2 * PAD, FS, false) + 2 * PAD); });
+
+    need = Math.max(need, teamReportPdfRich(doc, e.ket, widths[iKet] - 2 * PAD, FS, false) + 2 * PAD);
+
+    need = Math.max(need, teamReportPdfRich(doc, e.pet, widths[iPet] - 2 * PAD, FS, false) + 2 * PAD);
+
+    if (photos.length) need = Math.max(need, 26);
+
+    if (parafIm) need = Math.max(need, 18);
+
+    meta.push({ d, e, photos, h: need });
+
+  }
+
+  const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...segList.map(sg => sg.head), "GAMBAR", "KETERANGAN", "PETUGAS", "PARAF"];
+
+  const body = meta.map((m, i) => {
+
+    const [yy, mm, dd] = m.d.date.split("-");
+
+    const row = [{ content: String(i + 1), styles: { minCellHeight: m.h } }, dd + "-" + mm + "-" + yy.slice(2), teamReportPdfSafe(m.e.condition)];
+
+    segList.forEach(() => row.push(""));
+
+    row.push("", "", "", "");
+
+    return row;
+
+  });
+
+  const title = (cfg.title || "").split("\n").join(" ");
+
+  doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+
+  doc.text(doc.splitTextToSize(teamReportPdfSafe(title), PW - 2 * M), M, 9);
+
+  doc.setFontSize(7.5);
+
+  doc.text(doc.splitTextToSize(teamReportPdfSafe("LOKASI : " + (cfg.location || "")), PW - 2 * M), M, 14);
+
+  doc.text("BULAN " + monthLabel, M, 19);
+
+  doc.autoTable({
+
+    head: [HEAD.map(t => teamReportPdfSafe(t))],
+
+    body,
+
+    startY: 21,
+
+    margin: { left: M, right: M, top: 10, bottom: 10 },
+
+    theme: "grid",
+
+    rowPageBreak: "avoid",
+
+    styles: { font: "helvetica", fontSize: FS, cellPadding: PAD, lineColor: [0, 0, 0], lineWidth: 0.2, textColor: [0, 0, 0], valign: "middle", overflow: "linebreak" },
+
+    headStyles: { fillColor: [156, 154, 98], textColor: [0, 0, 0], halign: "center", valign: "middle", fontStyle: "bold" },
+
+    columnStyles: Object.fromEntries(widths.map((w, i) => [i, { cellWidth: w, halign: i < 3 ? "center" : "left" }])),
+
+    didDrawCell: data => {
+
+      if (data.section !== "body") return;
+
+      const m = meta[data.row.index], c = data.cell, ci = data.column.index;
+
+      if (!m) return;
+
+      const x = c.x + PAD, y = c.y, w = c.width - 2 * PAD, h = c.height;
+
+      if (ci >= 3 && ci < 3 + segList.length) teamReportPdfRich(doc, m.e.segs[segList[ci - 3].key], w, FS, true, x, y, h);
+
+      else if (ci === iKet) teamReportPdfRich(doc, m.e.ket, w, FS, true, x, y, h);
+
+      else if (ci === iPet) teamReportPdfRich(doc, m.e.pet, w, FS, true, x, y, h);
+
+      else if (ci === iGambar && m.photos.length) {
+
+        const n = m.photos.length, cols = n > 1 ? 2 : 1, rows = n > 2 ? 2 : 1;
+
+        const cw = (c.width - 2) / cols - 1, ch = (c.height - 2) / rows - 1;
+
+        m.photos.forEach((p, pi) => {
+
+          const k = Math.min(cw / p.w, ch / p.h), iw = p.w * k, ih = p.h * k;
+
+          const gx = c.x + 1 + (pi % cols) * (cw + 1), gy = c.y + 1 + Math.floor(pi / cols) * (ch + 1);
+
+          try { doc.addImage(p.url, /^data:image\/png/i.test(p.url) ? "PNG" : "JPEG", gx + (cw - iw) / 2, gy + (ch - ih) / 2, iw, ih); } catch (er) {}
+
+        });
+
+      } else if (ci === iParaf) {
+
+        if (parafIm) {
+
+          const bh = Math.max(6, c.height - 8), bw = c.width - 3, k = Math.min(bw / parafIm.width, bh / parafIm.height);
+
+          const iw = parafIm.width * k, ih = parafIm.height * k;
+
+          try { doc.addImage(parafUrl, "PNG", c.x + (c.width - iw) / 2, c.y + 1, iw, ih); } catch (er) {}
+
+        }
+
+        doc.setFont("helvetica", "normal"); doc.setFontSize(FS); doc.setTextColor(0, 0, 0);
+
+        doc.text(doc.splitTextToSize(signer, c.width - 2).slice(0, 2), c.x + c.width / 2, c.y + c.height - 2.2, { align: "center" });
+
+      }
+
+    }
+
+  });
+
+  // ---- catatan jalur & tanda tangan ----
+
+  let y = doc.lastAutoTable.finalY + 6;
+
+  const noteLines = String(cfg.notes || "").split("\n").map(x => x.trimEnd()).filter(x => x.trim());
+
+  const signers = (cfg.signers || []).filter(x => x && (x.name || x.title)).slice(0, 3);
+
+  const needH = (noteLines.length ? noteLines.length * 3.4 + 6 : 0) + (signers.length ? 34 : 0);
+
+  if (y + needH > PH - 10) { doc.addPage(); y = 14; }
+
+  if (noteLines.length) {
+
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(0, 0, 0);
+
+    doc.text("Catatan", M, y);
+
+    noteLines.forEach((t, i) => doc.text(teamReportPdfSafe(t), M + 16, y + i * 3.4));
+
+    y += noteLines.length * 3.4 + 6;
+
+  }
+
+  if (signers.length) {
+
+    const colW = (PW - 2 * M) / 3;
+
+    signers.forEach((x, i) => {
+
+      const cx = M + colW * i + colW / 2;
+
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+
+      doc.text(teamReportPdfSafe(x.role || ""), cx, y, { align: "center" });
+
+      doc.setFont("helvetica", "bold");
+
+      doc.text(teamReportPdfSafe(x.name || ""), cx, y + 24, { align: "center" });
+
+      doc.text(teamReportPdfSafe(x.title || ""), cx, y + 28, { align: "center" });
+
+    });
+
+  }
+
+  // ---- halaman rekap kehadiran tim ----
+
+  const recap = buildTeamReportRecap(monthKey, areaId);
+
+  doc.addPage();
+
+  doc.setFont("helvetica", "bold"); doc.setFontSize(10); doc.setTextColor(0, 0, 0);
+
+  doc.text(teamReportPdfSafe("REKAP KEHADIRAN & KEJADIAN TIM - " + monthLabel), M, 12);
+
+  doc.autoTable({
+
+    head: [["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"]],
+
+    body: recap.map((x, i) => [i + 1, teamReportPdfSafe(x.name), x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut]),
+
+    startY: 16,
+
+    margin: { left: M, right: M, bottom: 10 },
+
+    theme: "grid",
+
+    styles: { font: "helvetica", fontSize: 8, cellPadding: 1.8, lineColor: [0, 0, 0], lineWidth: 0.2, textColor: [0, 0, 0], halign: "center" },
+
+    headStyles: { fillColor: [156, 154, 98], textColor: [0, 0, 0], fontStyle: "bold" },
+
+    columnStyles: { 1: { halign: "left", cellWidth: 70 } }
+
+  });
+
+  // nomor halaman
+
+  const total = doc.getNumberOfPages();
+
+  for (let p = 1; p <= total; p++) {
+
+    doc.setPage(p);
+
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(110, 110, 110);
+
+    doc.text("Halaman " + p + " / " + total, PW - M, PH - 4, { align: "right" });
+
+  }
+
+  doc.save("Laporan_Patroli_Bulan_" + monthLabel.replace(/\s+/g, "_") + (areaId && areaId !== "all" ? "_" + getAreaName(areaId).replace(/\s+/g, "-") : "") + ".pdf");
+
+  return days.length;
+
+}
+
+
+
 function TeamDailyInputModal({ user, areaId: areaIdIn, onClose }) {
   const h = React.createElement;
   useStoreSync();
@@ -13246,14 +13672,15 @@ function TeamReportModal({ user, onClose }) {
     setParaf("");
     try { localStorage.removeItem(teamReportParafKey(user)); } catch (er) {}
   }
-  async function go() {
+  async function go(kind) {
     setBusy(true);
     setError("");
     try {
       const cutoff = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
       if (`${monthKey}-01` < cutoff && !oldRecordsCache[monthKey]) await ensureRecordsForMonthLoaded(monthKey);
       teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers });
-      await exportTeamActivityReport({ monthKey, areaId, cfg, user });
+      if (kind === "pdf") await exportTeamActivityReportPDF({ monthKey, areaId, cfg, user });
+      else await exportTeamActivityReport({ monthKey, areaId, cfg, user });
       onClose();
     } catch (err) {
       setError(err.message || "Gagal membuat laporan. Coba lagi.");
@@ -13303,12 +13730,13 @@ function TeamReportModal({ user, onClose }) {
               h("input", { type: "file", accept: "image/*", onChange: pickParaf, style: { display: "none" } })),
             paraf && h("button", { type: "button", onClick: clearParaf, style: { fontSize: 12, color: "var(--red)", textDecoration: "underline" } }, "Hapus")),
           h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Tersimpan di perangkat ini dan dipakai ulang di laporan berikutnya.")),
-        h("p", { style: { fontSize: 11.5, color: "var(--t-muted)", lineHeight: 1.5 } }, "Setiap tanggal menjadi satu blok: petugas & jam patroli (patroli/presensi), laporan FO Cut & kejadian beserta fotonya, dan anggota yang izin/cuti. Sheet kedua berisi rekap kehadiran per anggota."),
+        h("p", { style: { fontSize: 11.5, color: "var(--t-muted)", lineHeight: 1.5 } }, "Setiap tanggal menjadi satu blok: petugas & jam patroli (patroli/presensi), pekerjaan pihak ke-3, laporan FO Cut & kejadian beserta fotonya, dan anggota yang izin/cuti. Tersedia dalam Excel atau PDF (model sama); halaman/sheet terakhir berisi rekap kehadiran per anggota."),
         busy && h("div", { className: "flex", style: { alignItems: "center", gap: 8, fontSize: 13, color: "var(--t-muted)" } }, h(Icon, { name: "loader-2", size: 14, className: "spin" }), "Menyiapkan laporan…"),
         error && h("div", { style: { background: "var(--red-soft)", color: "var(--red)", fontSize: 13, padding: "10px 14px", borderRadius: 10 } }, error)),
       h("div", { className: "flex", style: { gap: 10, padding: "16px 20px", borderTop: "1px solid var(--line)" } },
         h(Button, { variant: "outline", onClick: onClose, style: { flex: 1 } }, "Batal"),
-        h(Button, { variant: "primary", onClick: go, disabled: busy, style: { flex: 1 } }, busy ? "Membuat…" : h(React.Fragment, null, h(Icon, { name: "file-spreadsheet", size: 15 }), " Download Excel"))))), showDaily && h(ModalGuard, { onClose: () => setShowDaily(false) }, h(TeamDailyInputModal, { user, areaId, onClose: () => setShowDaily(false) })));
+        h(Button, { variant: "outline", onClick: () => go("xlsx"), disabled: busy, style: { flex: 1 } }, busy ? "Membuat…" : h(React.Fragment, null, h(Icon, { name: "file-spreadsheet", size: 15 }), " Download Excel")),
+        h(Button, { variant: "primary", onClick: () => go("pdf"), disabled: busy, style: { flex: 1 } }, busy ? "Membuat…" : h(React.Fragment, null, h(Icon, { name: "file-text", size: 15 }), " Download PDF"))))), showDaily && h(ModalGuard, { onClose: () => setShowDaily(false) }, h(TeamDailyInputModal, { user, areaId, onClose: () => setShowDaily(false) })));
 }
 
 /* ======================= MODAL REKAP PDF PER KARYAWAN ======================= */
