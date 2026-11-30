@@ -14133,7 +14133,7 @@ function TeamReportModal({ user, onClose }) {
     }
   }
   const routeKeys = teamReportSelectedKeys(cfg, areaId);
-  const toggleRoute = key => setCfg(c => { const cur = teamReportSelectedKeys(c, areaId); const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]; return { ...c, routes: { ...(c.routes || {}), [areaKey]: next } }; });
+  const toggleRoute = key => leaderOnly ? undefined : setCfg(c => { const cur = teamReportSelectedKeys(c, areaId); const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]; return { ...c, routes: { ...(c.routes || {}), [areaKey]: next } }; });
   const addRoute = () => {
     const name = newRoute.trim().replace(/\s+/g, " ");
     if (!name) return;
@@ -14201,13 +14201,13 @@ function TeamReportModal({ user, onClose }) {
           h("button", { key: "c", type: "button", onClick: () => setEditKey(null), style: { fontSize: 12, color: "var(--t-faint)", textDecoration: "underline" } }, "Batal")
         ]
       : [
-          h("label", { key: "l", style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", flex: 1 } }, h("input", { type: "checkbox", checked: routeKeys.includes(r.key), onChange: () => toggleRoute(r.key) }), r.name),
+          h("label", { key: "l", style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", flex: 1 } }, h("input", { type: "checkbox", checked: routeKeys.includes(r.key), disabled: leaderOnly, onChange: () => toggleRoute(r.key) }), r.name),
           !leaderOnly && h("button", { key: "up", type: "button", disabled: ri === 0, onClick: () => moveRoute(r.key, -1), "aria-label": "Naikkan", title: "Naikkan (kolom lebih ke kiri)", style: { fontSize: 13, lineHeight: 1, padding: "2px 4px", color: ri === 0 ? "var(--line)" : "var(--navy-700)", cursor: ri === 0 ? "default" : "pointer" } }, "\u25B2"),
           !leaderOnly && h("button", { key: "dn", type: "button", disabled: ri === rn - 1, onClick: () => moveRoute(r.key, 1), "aria-label": "Turunkan", title: "Turunkan (kolom lebih ke kanan)", style: { fontSize: 13, lineHeight: 1, padding: "2px 4px", color: ri === rn - 1 ? "var(--line)" : "var(--navy-700)", cursor: ri === rn - 1 ? "default" : "pointer" } }, "\u25BC"),
           !leaderOnly && h("button", { key: "e", type: "button", onClick: () => startEdit(r), style: { fontSize: 12, color: "var(--navy-700)", textDecoration: "underline" } }, "Edit"),
           !leaderOnly && h("button", { key: "d", type: "button", onClick: () => removeRoute(r), style: { fontSize: 12, color: "var(--red)", textDecoration: "underline" } }, "Hapus")
         ]);
-  const allRouteRows = teamReportAllRoutes(cfg);
+  const allRouteRows = leaderOnly ? teamReportAllRoutes(cfg).filter(r => routeKeys.includes(r.key)) : teamReportAllRoutes(cfg);
   const field = (label, key, multiline) => h("div", null,
     h("label", { className: "label" }, label),
     multiline ? h("textarea", { className: "input", rows: 2, value: cfg[key], onChange: e => upd(key, e.target.value), style: { resize: "vertical", fontFamily: "inherit" } })
@@ -14236,11 +14236,11 @@ function TeamReportModal({ user, onClose }) {
         h("div", null,
           h("label", { className: "label" }, "Jalur kabel di laporan (pilih sesuai area di atas)"),
           h("div", { style: { border: "1px solid var(--line)", borderRadius: 12, padding: "8px 12px" } },
-            allRouteRows.map((r, i) => routeRow(r, i, allRouteRows.length)),
+            allRouteRows.length ? allRouteRows.map((r, i) => routeRow(r, i, allRouteRows.length)) : h("p", { style: { fontSize: 12.5, color: "var(--t-faint)", padding: "6px 0" } }, "Belum ada jalur yang ditetapkan untuk area ini. Minta super admin mengaturnya."),
             !leaderOnly && h("div", { className: "flex", style: { gap: 8, marginTop: 6 } },
               h("input", { className: "input", value: newRoute, placeholder: "Tambah jalur kabel baru, mis. Interlink JTN - DC", onChange: e => setNewRoute(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); addRoute(); } } }),
               h(Button, { variant: "outline", size: "sm", onClick: addRoute }, "Tambah"))),
-          h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Urutan daftar = urutan kolom di laporan; pindahkan dengan tombol \u25B2 \u25BC. " + (leaderOnly ? "Leader hanya mencentang jalur untuk areanya; tambah/ubah/hapus daftar jalur dilakukan admin. " : "Nama jalur bisa diubah (Edit) atau dihapus dari daftar (Hapus). ") + "Pilihan jalur disimpan terpisah untuk tiap area.")),
+          h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Urutan daftar = urutan kolom di laporan; pindahkan dengan tombol \u25B2 \u25BC. " + (leaderOnly ? "Daftar jalur untuk area ini ditetapkan oleh super admin dan tidak bisa diubah oleh Leader. " : "Nama jalur bisa diubah (Edit) atau dihapus dari daftar (Hapus). ") + "Pilihan jalur disimpan terpisah untuk tiap area.")),
         field("Judul laporan", "title", true),
         field("Lokasi", "location", true),
         field("Header atas halaman 1 - kiri (kosong = tanggal & jam cetak otomatis)", "headerLeft"),
