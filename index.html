@@ -2167,6 +2167,78 @@ async function ensureRecordsForMonthLoaded(monthKey) {
   _oldRecordsFetchPromises[monthKey] = promise;
   return promise;
 }
+// ===== Laporan Kegiatan Tim: data bulan LAMA (di luar jendela data live) =====
+// Data live hanya mencakup presensi 90 hari, patroli 60 hari (HP: 7 hari; kejadian & izin 30 terbaru).
+// Fungsi di bawah mengambil bulan yang diminta sekali-ambil dari server lalu menggabungkannya dengan data live
+// (data live diutamakan karena lebih baru), sehingga laporan sama lengkapnya dengan Basis Data Presensi.
+function _mergeById(live, extra, keyFn) {
+  const m = new Map();
+  (live || []).forEach(x => m.set(keyFn(x), x));
+  (extra || []).forEach(x => { const k = keyFn(x); if (!m.has(k)) m.set(k, x); });
+  return Array.from(m.values());
+}
+function _reportMonthIsCurrent(monthKey) {
+  return monthKey >= todayDateStrWITA(new Date()).slice(0, 7);
+}
+function getRecordsForMonth(monthKey) {
+  return _mergeById(store.records, oldRecordsCache[monthKey], r => r.id || (r.userId + "|" + r.date));
+}
+const oldPatrolsCache = {};
+async function ensurePatrolsForMonthLoaded(monthKey) {
+  if (oldPatrolsCache[monthKey]) return oldPatrolsCache[monthKey];
+  const snap = await withTimeout(db.collection(COL.PATROLS).where("date", ">=", monthKey + "-01").where("date", "<=", _lastDateOfMonth(monthKey)).get(), 30000, "Gagal mengambil patroli bulan tersebut dari server");
+  const docs = snap.docs.map(d => d.data());
+  if (_reportMonthIsCurrent(monthKey)) _tmpPatrols[monthKey] = docs; else oldPatrolsCache[monthKey] = docs;
+  return docs;
+}
+let _tmpPatrols = {};
+function getPatrolsForMonth(monthKey) {
+  return _mergeById(store.patrols, oldPatrolsCache[monthKey] || _tmpPatrols[monthKey], p => p.id || (p.userId + "|" + p.startTime));
+}
+const oldKejadianCache = {};
+let _tmpKejadian = {};
+async function ensureKejadianForMonthLoaded(monthKey) {
+  if (oldKejadianCache[monthKey]) return oldKejadianCache[monthKey];
+  // kejadian yang dibuat sampai 60 hari sebelum bulan itu ikut diambil, karena FO Cut / pekerjaan pihak ke-3 bisa berjalan lintas bulan
+  const [y, m] = monthKey.split("-").map(Number);
+  const from = new Date(Date.UTC(y, m - 1, 1) - 60 * 864e5).toISOString();
+  const to = new Date(Date.UTC(y, m, 2)).toISOString();
+  const snap = await withTimeout(db.collection(COL.KEJADIAN).where("createdAt", ">=", from).where("createdAt", "<=", to).get(), 30000, "Gagal mengambil laporan kejadian bulan tersebut dari server");
+  const docs = snap.docs.map(d => d.data());
+  if (_reportMonthIsCurrent(monthKey)) _tmpKejadian[monthKey] = docs; else oldKejadianCache[monthKey] = docs;
+  return docs;
+}
+function getKejadianReportsForMonth(monthKey) {
+  const extra = oldKejadianCache[monthKey] || _tmpKejadian[monthKey];
+  return _mergeById(store.kejadian, extra, k => k.id).filter(isKejadianVisibleToActiveUser).sort((a, b) => a.createdAt < b.createdAt ? 1 : -1);
+}
+const oldLeavesCache = {};
+let _tmpLeaves = {};
+async function ensureLeavesForMonthLoaded(monthKey) {
+  if (oldLeavesCache[monthKey]) return oldLeavesCache[monthKey];
+  const [y, m] = monthKey.split("-").map(Number);
+  const from = new Date(Date.UTC(y, m - 1, 1) - 60 * 864e5).toISOString();
+  const snap = await withTimeout(db.collection(COL.LEAVES).where("createdAt", ">=", from).get(), 30000, "Gagal mengambil izin/cuti bulan tersebut dari server");
+  const docs = snap.docs.map(d => d.data());
+  if (_reportMonthIsCurrent(monthKey)) _tmpLeaves[monthKey] = docs; else oldLeavesCache[monthKey] = docs;
+  return docs;
+}
+function getLeaveRequestsForMonth(monthKey) {
+  const extra = oldLeavesCache[monthKey] || _tmpLeaves[monthKey];
+  return _mergeById(store.leaves, extra, l => l.id).filter(l => userInDataScope(l.userId));
+}
+// Dipanggil sebelum membuat Laporan Kegiatan Tim: pastikan semua data bulan itu sudah ada di memori.
+async function ensureReportDataForMonthLoaded(monthKey) {
+  const first = monthKey + "-01";
+  const cutRec = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 864e5));
+  const cutPat = todayDateStrWITA(new Date(Date.now() - LIVE_PATROL_DAYS * 864e5));
+  const jobs = [];
+  if (first < cutRec && !oldRecordsCache[monthKey]) jobs.push(ensureRecordsForMonthLoaded(monthKey));
+  if (first < cutPat) jobs.push(ensurePatrolsForMonthLoaded(monthKey));
+  if (LIVE_KEJADIAN_LIMIT) jobs.push(ensureKejadianForMonthLoaded(monthKey));
+  if (LIVE_LEAVE_LIMIT) jobs.push(ensureLeavesForMonthLoaded(monthKey));
+  await Promise.all(jobs);
+}
 function getRecordsByUser(userId) {
   const live = store.records.filter(r => r.userId === userId);
   const cachedMonthKeys = Object.keys(oldRecordsCache);
@@ -2272,7 +2344,7 @@ async function addUser(data) {
     role: data.role || ROLES.EMPLOYEE,
     name: data.name.trim(),
     position: data.position.trim(),
-    department: data.department.trim(),
+    department: (data.department || "").trim(),
     phone: (data.phone || "").trim(),
     address: (data.address || "").trim(),
     avatarColor: data.avatarColor || randomAvatarColor(),
@@ -2687,6 +2759,17 @@ async function deleteOvertime(id) {
     _notifyStore();
     throw err;
   }
+}
+// Semua tanggal dalam rentang, termasuk Sabtu/Minggu (dipakai Laporan Kegiatan Tim untuk izin/cuti).
+function eachDayInRange(startDate, endDate) {
+  const dates = [];
+  let cursor = new Date(startDate + "T00:00:00");
+  const end = new Date(endDate + "T00:00:00");
+  while (cursor <= end) {
+    dates.push(todayDateStr(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return dates;
 }
 function eachWeekdayInRange(startDate, endDate) {
   const dates = [];
@@ -6317,7 +6400,7 @@ function drawRekapSlip(doc, user, monthKey, records) {
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
   doc.setTextColor(100, 116, 139);
-  doc.text(`${user.position} | ${user.department}`, 14, y2 + 6);
+  doc.text(user.role === ROLES.EMPLOYEE ? `${user.position || ""}` : `${user.position} | ${user.department}`, 14, y2 + 6);
   doc.setDrawColor(226, 230, 236);
   doc.setLineWidth(0.3);
   doc.line(14, y2 + 11, pw - 14, y2 + 11);
@@ -12822,7 +12905,7 @@ function ProfilePage({
     icon: "briefcase",
     label: "Jabatan",
     value: user.position
-  }), /*#__PURE__*/React.createElement(InfoRow, {
+  }), user.role !== ROLES.EMPLOYEE && /*#__PURE__*/React.createElement(InfoRow, {
     icon: "building",
     label: "Departemen",
     value: user.department
@@ -13139,7 +13222,7 @@ function teamReportAttendance(date, areaId) {
     if (isAdm && (!r || r.synthetic)) return; // admin tidak dihitung Alpa/belum absen
     if (r && (r.status === STATUS.HADIR || r.status === STATUS.TERLAMBAT || r.status === STATUS.PIKET_MALAM)) {
       hadir.push({ name: u.name, tag: r.status === STATUS.HADIR ? "" : r.status });
-    } else if ((r && r.status === STATUS.IZIN) || leaves.some(l => l.userId === u.id && eachWeekdayInRange(date, date).length)) {
+    } else if ((r && r.status === STATUS.IZIN) || leaves.some(l => l.userId === u.id)) {
       tidak.push({ name: u.name, tag: "Izin/Cuti" });
     } else if (r && r.status === STATUS.ALPHA) {
       tidak.push({ name: u.name, tag: "Alpa" });
@@ -13186,21 +13269,21 @@ function buildTeamReportDays(monthKey, areaId, extraDates = []) {
   const today = todayDateStrWITA(getTrustedNow());
   const days = {};
   const day = d => days[d] || (days[d] = { date: d, officers: new Set(), starts: [], ends: [], kejadian: [], leaves: [] });
-  getPatrols().filter(p => p.date && p.date.startsWith(monthKey) && inScope(p.userId)).forEach(p => {
+  getPatrolsForMonth(monthKey).filter(p => p.date && p.date.startsWith(monthKey) && inScope(p.userId)).forEach(p => {
     const e = day(p.date);
     e.officers.add(p.userName);
     const s = teamReportWitaHM(p.startTime), en = teamReportWitaHM(p.endTime);
     if (s) e.starts.push(s);
     if (en) e.ends.push(en);
   });
-  getRecords().filter(r => r.date && r.date.startsWith(monthKey) && r.checkInTime && inScope(r.userId)).forEach(r => {
+  getRecordsForMonth(monthKey).filter(r => r.date && r.date.startsWith(monthKey) && r.checkInTime && inScope(r.userId)).forEach(r => {
     const e = day(r.date);
     e.officers.add(r.userName);
     e.attStart = [e.attStart, String(r.checkInTime).slice(0, 5)].filter(Boolean).sort()[0];
     if (r.checkOutTime) e.attEnd = [e.attEnd, String(r.checkOutTime).slice(0, 5)].filter(Boolean).sort().slice(-1)[0];
   });
   const addDay = ds => { const [y, m, dd] = ds.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd + 1)).toISOString().slice(0, 10); };
-  getKejadianReports().filter(k => k.createdAt && inScope(k.userId)).forEach(k => {
+  getKejadianReportsForMonth(monthKey).filter(k => k.createdAt && inScope(k.userId)).forEach(k => {
     const d0 = todayDateStrWITA(new Date(k.createdAt));
     if (teamReportIsFoCut(k) || k.category === "Pekerjaan Pihak Ketiga") {
       // FO Cut & Pekerjaan Pihak Ketiga yang belum selesai tampil di setiap tanggal sampai hari diselesaikan (atau sampai hari ini)
@@ -13217,8 +13300,8 @@ function buildTeamReportDays(monthKey, areaId, extraDates = []) {
   });
   extraDates.filter(d => d.startsWith(monthKey) && d <= today).forEach(d => day(d));
   // Izin/cuti disetujui: tiap hari kerja (Senin–Jumat) dalam rentangnya, sampai hari ini.
-  getLeaveRequests().filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
-    eachWeekdayInRange(l.startDate, l.endDate).filter(d => d.startsWith(monthKey) && d <= today).forEach(d => day(d).leaves.push({ name: l.userName, from: l.startDate, to: l.endDate }));
+  getLeaveRequestsForMonth(monthKey).filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
+    eachDayInRange(l.startDate, l.endDate).filter(d => d.startsWith(monthKey) && d <= today).forEach(d => day(d).leaves.push({ name: l.userName, from: l.startDate, to: l.endDate }));
   });
   return Object.values(days).sort((a, b) => a.date < b.date ? -1 : 1).map(e => {
     const leaves = e.leaves.filter(l => !e.officers.has(l.name));
@@ -13241,18 +13324,18 @@ function buildTeamReportRecap(monthKey, areaId) {
     const x = row(u.id, u.name);
     getEffectiveRecordsForUserMonth(u.id, u.name, monthKey).forEach(r => { if (r.status === STATUS.ALPHA) x.alpa++; });
   });
-  getRecords().filter(r => r.date && r.date.startsWith(monthKey) && inScope(r.userId)).forEach(r => {
+  getRecordsForMonth(monthKey).filter(r => r.date && r.date.startsWith(monthKey) && inScope(r.userId)).forEach(r => {
     const x = row(r.userId, r.userName);
     if (r.status === STATUS.HADIR) x.hadir++;
     else if (r.status === STATUS.TERLAMBAT) x.terlambat++;
     else if (r.status === STATUS.PIKET_MALAM) x.piket++;
   });
   const today = todayDateStrWITA(getTrustedNow());
-  getLeaveRequests().filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
+  getLeaveRequestsForMonth(monthKey).filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
     const n = eachWeekdayInRange(l.startDate, l.endDate).filter(d => d.startsWith(monthKey) && d <= today).length;
     if (n) row(l.userId, l.userName).izin += n;
   });
-  getKejadianReports().filter(k => k.createdAt && inScope(k.userId) && todayDateStrWITA(new Date(k.createdAt)).startsWith(monthKey)).forEach(k => {
+  getKejadianReportsForMonth(monthKey).filter(k => k.createdAt && inScope(k.userId) && todayDateStrWITA(new Date(k.createdAt)).startsWith(monthKey)).forEach(k => {
     const x = row(k.userId, k.userName);
     x.kejadian++;
     if (teamReportIsFoCut(k)) x.foCut++;
@@ -14008,7 +14091,7 @@ function TeamReportModal({ user, onClose }) {
     setError("");
     try {
       const cutoff = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
-      if (`${monthKey}-01` < cutoff && !oldRecordsCache[monthKey]) await ensureRecordsForMonthLoaded(monthKey);
+      await ensureReportDataForMonthLoaded(monthKey);
       teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, headerLeft: cfg.headerLeft, headerRight: cfg.headerRight, logoLeft: cfg.logoLeft, logoRight: cfg.logoRight, notes: cfg.notes, signers: cfg.signers, printedBy: cfg.printedBy, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder });
       if (kind === "pdf") await exportTeamActivityReportPDF({ monthKey, areaId, cfg, user });
       else await exportTeamActivityReport({ monthKey, areaId, cfg, user });
@@ -14499,7 +14582,7 @@ function RekapPDFModal({
       fontSize: 12,
       color: "var(--t-faint)"
     }
-  }, selectedUser.position, " · ", selectedUser.department))), /*#__PURE__*/React.createElement("div", {
+  }, selectedUser.position, selectedUser.role !== ROLES.EMPLOYEE ? " \u00b7 " + selectedUser.department : ""))) , /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
       gridTemplateColumns: "repeat(5,1fr)",
@@ -15987,7 +16070,7 @@ function EmployeeFormModal({
     if (!form.username.trim()) return setError("Username wajib diisi.");
     if (!isEdit && !form.password.trim()) return setError("Kata sandi wajib diisi untuk karyawan baru.");
     if (!form.position.trim()) return setError("Jabatan wajib diisi.");
-    if (!form.department.trim()) return setError("Departemen wajib diisi.");
+    if (form.role !== ROLES.EMPLOYEE && !(form.department || "").trim()) return setError("Departemen wajib diisi.");
     if (isUsernameTaken(form.username, isEdit ? employee.id : null)) return setError("Username sudah digunakan, pilih username lain.");
     if (areaAdminAreaIds() && (!form.homeAreaId || !areaAdminAreaIds().includes(form.homeAreaId))) return setError("Pilih area utama dari area yang kamu kelola.");
     setSaving(true);
@@ -16152,7 +16235,8 @@ function EmployeeFormModal({
     onChange: e => update("password", e.target.value),
     placeholder: isEdit ? "Kosongkan jika tidak diubah" : "Buat kata sandi"
   }))), /*#__PURE__*/React.createElement("div", {
-    className: "grid-2"
+    className: "grid-2",
+    style: form.role === ROLES.EMPLOYEE ? { gridTemplateColumns: "1fr" } : undefined
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "label"
   }, "Jabatan"), /*#__PURE__*/React.createElement("input", {
@@ -16161,7 +16245,7 @@ function EmployeeFormModal({
     value: form.position,
     onChange: e => update("position", e.target.value),
     placeholder: "cth. Backend Developer"
-  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+  })), form.role !== ROLES.EMPLOYEE && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "label"
   }, "Departemen"), /*#__PURE__*/React.createElement("input", {
     className: "input",
@@ -17741,7 +17825,7 @@ function EmployeesPage() {
         h("div", { className: "flex", style: { alignItems: "center", gap: 8 } },
           h("span", { style: { display: "inline-flex", alignItems: "center", gap: 4, background: grade.colorVar, color: "#fff", fontSize: 11, fontWeight: 800, padding: "2px 8px", borderRadius: 6 } }, "\u2605 ", score == null ? "-" : score),
           h("span", { style: { fontSize: 11, color: "var(--t-faint)" } }, score == null ? "Belum ada nilai" : "Nilai bulan ini \u00b7 Grade " + grade.label)),
-        emp.department && h("p", { style: { fontSize: 12, color: "var(--navy-700)", ...ell } }, emp.department),
+        emp.role !== ROLES.EMPLOYEE && emp.department && h("p", { style: { fontSize: 12, color: "var(--navy-700)", ...ell } }, emp.department),
         emp.phone && h("p", { style: { fontSize: 12, color: "var(--navy-700)", ...ell } }, h(Icon, { name: "phone", size: 11, style: { verticalAlign: "-1px", marginRight: 4 } }), emp.phone)),
       // Ringkasan kehadiran bulan ini sebagai chip
       h("div", { className: "flex", style: { gap: 6, flexWrap: "wrap", marginTop: 14 } },
