@@ -4275,9 +4275,13 @@ function userInScope(userId) {
   const scope = getScopeAreaIds();
   return !scope || scope.includes(getAreaIdOfUser(userId));
 }
+// Akun aktif? (akun tanpa penanda "active" dianggap aktif). Dipakai di Hak Akses, dashboard, dan laporan tim.
+function isActiveU(u) {
+  return !!u && u.active !== false;
+}
 // Karyawan AKTIF saja (akun nonaktif tidak dihitung di dashboard/ringkasan/leaderboard).
 function getActiveScopedEmployees() {
-  return getScopedEmployees().filter(u => u.active !== false);
+  return getScopedEmployees().filter(isActiveU);
 }
 function getScopedEmployees() {
   return getUsers().filter(u => u.role === ROLES.EMPLOYEE && userInScope(u.id));
@@ -12758,36 +12762,96 @@ function ExcelRangeModal({
 
 /* ======================= LAPORAN KEGIATAN TIM (Excel, format rekap bulanan) ======================= */
 // Dibuat dari data yang sudah ada (patroli, presensi, laporan kejadian) dan diunduh dari bagian "Basis Data Presensi".
-const TEAM_REPORT_SEGMENTS = [
-  { key: "igg", head: "JALUR FO SEGMEN IGG LINE 1 DAN LINE 2", label: "IGG line 1 dan line 2", short: "IGG", galvanis: true, re: /\bIGG\b/i },
-  { key: "seaus", head: "JALUR FO SEGMEN SEA-US LINE 1 DAN LINE 2", label: "SEA-US line 1 dan line 2", short: "SEA-US", galvanis: true, re: /SEA[\s-]?US/i },
-  { key: "osp", head: "JALUR OSP TELIN RUAS 1 -2 -3", label: "OSP TELIN ruas 1 -2 -3", short: "OSP TELIN", galvanis: false, re: /\bOSP\b|RUAS\s*[13]/i },
-  { key: "osp2", head: "JALUR OSP TELIN RUAS 2", label: "OSP TELIN ruas 2", short: "OSP TELIN ruas 2", galvanis: false, re: /RUAS\s*2/i },
-  { key: "fraun", head: "JALUR FRAUNHALL SEA-US DAN BIFROST", label: "FRAUNTHALL SEA-US dan BIFROST", short: "FRAUNHALL", galvanis: false, re: /FRAUN?T?HA?LL|BIFROST/i }
+// Jalur kabel yang bisa dipilih untuk laporan (per area). Kolom laporan mengikuti jalur yang dipilih di form Laporan Kegiatan Tim;
+// jalur lain bisa ditambahkan sendiri lewat kolom "Tambah jalur kabel". Urutan kolom = urutan di daftar ini (jalur tambahan di akhir).
+const TEAM_ROUTE_CATALOG = [
+  { group: "NIT", title: "NIT (Timur)", items: [
+    { key: "igg", name: "IGG", head: "JALUR FO SEGMEN IGG LINE 1 DAN LINE 2", label: "IGG line 1 dan line 2", short: "IGG", galvanis: true, re: /\bIGG\b/i, prio: 10 },
+    { key: "seaus", name: "SEA-US", head: "JALUR FO SEGMEN SEA-US LINE 1 DAN LINE 2", label: "SEA-US line 1 dan line 2", short: "SEA-US", galvanis: true, re: /SEA[\s-]?US/i, prio: 10 },
+    { key: "bif_fh", name: "BIFROST FRONTHAUL", head: "JALUR BIFROST FRONTHAUL", label: "BIFROST FRONTHAUL", short: "BIFROST FRONTHAUL", galvanis: false, re: /FRONT?HAUL|FRAUN?T?HA?LL|BIFROST/i, prio: 5 },
+    { key: "bif_bh", name: "BIFROST BACKHAUL", head: "JALUR BIFROST BACKHAUL", label: "BIFROST BACKHAUL", short: "BIFROST BACKHAUL", galvanis: false, re: /BACK?HAUL/i, prio: 20 }
+  ] },
+  { group: "NITA", title: "NITA (Tengah)", items: [
+    { key: "bif_barat", name: "BIFROST SEGMENT BARAT", head: "JALUR BIFROST SEGMENT BARAT", label: "BIFROST SEGMENT BARAT", short: "BIFROST BARAT", galvanis: false, re: /BARAT/i, prio: 15 },
+    { key: "bif_barat_timur", name: "BIFROST SEGMENT BARAT & TIMUR", head: "JALUR BIFROST SEGMENT BARAT & TIMUR", label: "BIFROST SEGMENT BARAT & TIMUR", short: "BIFROST BARAT & TIMUR", galvanis: false, re: /BARAT\s*(?:&|\+|DAN)\s*TIMUR/i, prio: 25 },
+    { key: "interlink", name: "Interlink JTN - DC", head: "JALUR INTERLINK JTN - DC", label: "Interlink JTN - DC", short: "Interlink JTN - DC", galvanis: false, re: /INTERLINK|\bJTN\b/i, prio: 20 }
+  ] },
+  { group: "LAMA", title: "Format lama", items: [
+    { key: "osp", name: "OSP TELIN ruas 1 -2 -3", head: "JALUR OSP TELIN RUAS 1 -2 -3", label: "OSP TELIN ruas 1 -2 -3", short: "OSP TELIN", galvanis: false, re: /\bOSP\b|RUAS\s*[13]/i, prio: 3 },
+    { key: "osp2", name: "OSP TELIN ruas 2", head: "JALUR OSP TELIN RUAS 2", label: "OSP TELIN ruas 2", short: "OSP TELIN ruas 2", galvanis: false, re: /RUAS\s*2/i, prio: 8 }
+  ] }
 ];
-// Urutan pencocokan: yang paling spesifik dulu (judul "SEA-US" bisa muncul di jalur Fraunhall).
-const TEAM_REPORT_MATCH_ORDER = ["fraun", "osp2", "osp", "igg", "seaus"];
+const TEAM_ROUTE_DEFAULTS = { NIT: ["igg", "seaus", "osp", "bif_fh", "bif_bh"], NITA: ["bif_barat", "bif_barat_timur", "interlink"] };
+// Daftar jalur aktif untuk laporan yang sedang dibuat (diisi ulang oleh teamReportApplyRoutes sebelum membuat laporan / form harian)
+const TEAM_REPORT_SEGMENTS = [];
+let TEAM_REPORT_MATCH_ORDER = [];
+function teamReportAreaGroup(areaId) {
+  if (!areaId || areaId === "all") return "NIT";
+  const n = String(getAreaName(areaId) || "").toLowerCase();
+  const hit = KEJADIAN_AREA_PREFIX.find(x => n.includes(x.match));
+  return hit && hit.prefix === "NITA" ? "NITA" : "NIT";
+}
+function teamReportCustomKey(name) { return "c_" + String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); }
+function teamReportCustomRoute(x) {
+  const nm = String(x.name || "").trim();
+  const esc = nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s*");
+  return { key: x.key || teamReportCustomKey(nm), name: nm, head: "JALUR " + nm.toUpperCase(), label: nm, short: nm, galvanis: false, custom: true, re: new RegExp(esc, "i"), prio: 30 };
+}
+function teamReportAllRoutes(cfg) {
+  const out = [];
+  TEAM_ROUTE_CATALOG.forEach(g => g.items.forEach(i => out.push(i)));
+  ((cfg && cfg.customRoutes) || []).forEach(x => { if (x && String(x.name || "").trim()) out.push(teamReportCustomRoute(x)); });
+  return out;
+}
+function teamReportSelectedKeys(cfg, areaId) {
+  const g = teamReportAreaGroup(areaId);
+  const v = cfg && cfg.routes && cfg.routes[g];
+  return Array.isArray(v) && v.length ? v : TEAM_ROUTE_DEFAULTS[g];
+}
+function teamReportApplyRoutes(cfg, areaId) {
+  const keys = teamReportSelectedKeys(cfg, areaId);
+  const chosen = teamReportAllRoutes(cfg).filter(x => keys.includes(x.key));
+  TEAM_REPORT_SEGMENTS.length = 0;
+  chosen.forEach(x => TEAM_REPORT_SEGMENTS.push(x));
+  TEAM_REPORT_MATCH_ORDER = [...chosen].sort((x, y) => y.prio - x.prio).map(x => x.key);
+  return TEAM_REPORT_SEGMENTS;
+}
+teamReportApplyRoutes({}, "all");
 const TEAM_REPORT_DEFAULTS = {
   title: "REKAP LAPORAN KEGIATAN OPERATION MAINTENANCE TELIN NETWORK INDONESIA TIMUR AREA MANADO",
   location: "BMH SAE-US,CLS KAUDITAN,STO KAUDITAN,STO AIRMADIDI,STO PANIKI,STO KOMO,CLS MALALAYANG,BMH IGG ,CLS MANADO-MINAHASA",
   condition: "Bersih indah dan rapi (BIR)",
   notes: "Jalur Segment Manado : STO PNK- Manado Centrum - STO bahu- CLS Malalayang - BMH IGG\nJalur IGG Line 1 dan Line 2\nJalur FO  Segment minut : BMH SEA-US - CLS Kauditan- STO Kauditan- STO AMD- STO PNK\nJalur SEA -USE line 1 Dan line 2\nJalur FO  OSP TELIN Segmen: BMH BIFROST CLS Manado -Minahasa -STO Manado Centrum - Paniki- STO  AMD- CLS Kauditan\nJalur OSP TELIN Segment 1,Segment 2 dan Segment 3",
+  // Dibuat oleh (nama diisi otomatis dari akun yang membuat laporan), Mengetahui, Diperiksa
   signers: [
+    { role: "Dibuat oleh", name: "", title: "" },
     { role: "Mengetahui", name: "Gerhard Bonaparte Churchill", title: "(NIK. 865557)" },
-    { role: "Mengetahui", name: "Febrian Setiadi", title: "VP Cconnectivity Operation" },
-    { role: "Menyetujui", name: "Achmad Ridho Rinaldi", title: "Direktur" }
+    { role: "Diperiksa", name: "Febrian Setiadi", title: "VP Cconnectivity Operation" }
   ]
 };
 function teamReportCfgLoad() {
   try {
     const st = JSON.parse(localStorage.getItem("nit_team_report_cfg") || "{}");
-    return { ...TEAM_REPORT_DEFAULTS, ...st, signers: Array.isArray(st.signers) && st.signers.length ? st.signers : TEAM_REPORT_DEFAULTS.signers.map(x => ({ ...x })) };
+    // pengaturan lama (Mengetahui, Mengetahui, Menyetujui) diganti ke susunan baru: Dibuat oleh, Mengetahui, Diperiksa
+    const oldSet = Array.isArray(st.signers) && st.signers.some(x => x && /menyetujui/i.test(x.role || ""));
+    return { ...TEAM_REPORT_DEFAULTS, ...st, signers: Array.isArray(st.signers) && st.signers.length && !oldSet ? st.signers : TEAM_REPORT_DEFAULTS.signers.map(x => ({ ...x })) };
   } catch (e) { return { ...TEAM_REPORT_DEFAULTS, signers: TEAM_REPORT_DEFAULTS.signers.map(x => ({ ...x })) }; }
 }
 function teamReportCfgSave(cfg) {
   try { localStorage.setItem("nit_team_report_cfg", JSON.stringify(cfg)); } catch (e) {}
 }
 function teamReportParafKey(user) { return "nit_paraf_" + (user ? user.id : "x"); }
+// Tiga penanda tangan laporan: Dibuat oleh (otomatis akun pembuat), Mengetahui, Diperiksa.
+function teamReportSigners(cfg, user) {
+  const labels = ["Dibuat oleh", "Mengetahui", "Diperiksa"];
+  const base = Array.isArray(cfg.signers) ? cfg.signers : [];
+  return labels.map((lb, i) => {
+    const x = base[i] || {};
+    let name = String(x.name || "").trim(), title = String(x.title || "").trim();
+    if (i === 0) { name = name || String(cfg.signer || (user && user.name) || "").trim(); title = title || String((user && user.position) || "").trim(); }
+    return { role: String(x.role || "").trim() || lb, name, title };
+  });
+}
 function teamReportWitaHM(iso) {
   if (!iso) return null;
   const d = new Date(iso);
@@ -12915,6 +12979,7 @@ function buildTeamReportRecap(monthKey, areaId) {
 }
 async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   if (!window.ExcelJS) throw new Error("Pustaka Excel belum termuat. Periksa koneksi internet lalu coba lagi.");
+  teamReportApplyRoutes(cfg, areaId);
   const manual = await teamDailyLoad(monthKey);
   const areaKey = areaId || "all";
   const manualFor = date => { const m = manual[date]; return m ? (m[areaKey] || m.all || null) : null; };
@@ -12923,24 +12988,28 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   const monthLabel = new Date(monthKey + "-01T00:00:00").toLocaleDateString("id-ID", { month: "long", year: "numeric" }).toUpperCase();
   const wb = new ExcelJS.Workbook();
   wb.creator = "Monitoring Patroli Team";
-  const ws = wb.addWorksheet("PATROLI", { views: [{ state: "frozen", ySplit: 4 }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
-  const COLS = [{ w: 5 }, { w: 11 }, { w: 15 }, { w: 44 }, { w: 44 }, { w: 44 }, { w: 44 }, { w: 44 }, { w: 3 }, { w: 26 }, { w: 40 }, { w: 30 }, { w: 22 }];
+  // Tampilan mengikuti contoh Excel (Arial 4, lebar kolom & tinggi baris sama). Ubah REPORT_FONT_SIZE bila ingin huruf lebih besar.
+  const REPORT_FONT_SIZE = 4, ROW_PT = 6.75;
+  const ws = wb.addWorksheet("PATROLI", { views: [{ state: "frozen", ySplit: 4 }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9, printTitlesRow: "4:4", margins: { left: 0.04, right: 0.04, top: 0.2, bottom: 0.2, header: 0, footer: 0 } } });
+  // A NO | B TANGGAL | C KONDISI BMH | D... jalur kabel yang dipilih | GAMBAR | KETERANGAN | PETUGAS | PARAF
+  const NS = TEAM_REPORT_SEGMENTS.length;
+  const cG = 4 + NS, cK = cG + 1, cL = cG + 2, cM = cG + 3; // kolom (1-based): GAMBAR, KETERANGAN, PETUGAS, PARAF
+  const COLS = [{ w: 2.33 }, { w: 7.33 }, { w: 7.66 }, ...TEAM_REPORT_SEGMENTS.map(() => ({ w: 26 })), { w: 14 }, { w: 14 }, { w: 9 }, { w: 9 }];
   ws.columns = COLS.map(c => ({ width: c.w }));
-  ws.getColumn(7).hidden = true; // "OSP TELIN RUAS 2" disembunyikan seperti di contoh (klik kanan > Unhide untuk menampilkan)
-  ws.getColumn(9).hidden = true;
   const thin = { style: "thin", color: { argb: "FF000000" } };
   const border = { top: thin, left: thin, bottom: thin, right: thin };
-  const FONT = { name: "Arial", size: 9 };
+  const FONT = { name: "Arial", size: REPORT_FONT_SIZE };
   const RED = { argb: "FFC00000" };
   [cfg.title, "LOKASI : " + cfg.location, "BULAN " + monthLabel].forEach((t, i) => {
     const r = ws.getRow(i + 1);
     r.getCell(1).value = t;
-    r.getCell(1).font = { ...FONT, bold: true, size: i === 0 ? 10 : 9 };
-    r.height = 15;
+    r.getCell(1).font = { ...FONT, bold: true };
+    r.height = i === 2 ? 8.1 : 6.95;
   });
-  const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...TEAM_REPORT_SEGMENTS.map(s => s.head), "", "GAMBAR", "KETERANGAN", "PETUGAS", "PARAF"];
+  const SIGNERS = teamReportSigners(cfg, user);
+  const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...TEAM_REPORT_SEGMENTS.map(s => s.head), "GAMBAR", "KETERANGAN", "PETUGAS", "PARAF"];
   const hr = ws.getRow(4);
-  hr.height = 17;
+  hr.height = 7.5;
   HEAD.forEach((t, i) => {
     const c = hr.getCell(i + 1);
     c.value = t;
@@ -12949,7 +13018,6 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF9C9A62" } };
     c.border = border;
   });
-  const BLOCK = 6;
   const ptToPx = pt => pt * 96 / 72;
   const colPx = i => COLS[i].w * 7 + 5;
   let parafId = null, parafRatio = 1, parafUrl = null;
@@ -12958,8 +13026,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     const im = await teamReportLoadImage(parafUrl);
     if (im) { parafRatio = im.width / im.height; parafId = wb.addImage({ base64: parafUrl.split(",")[1], extension: teamReportDataUrlExt(parafUrl) }); }
   }
-  const signer = (cfg.signer || (user && user.name) || "").trim();
-  const GAMBAR_COL = 9, PARAF_COL = 12;
+  const GAMBAR_COL = cG - 1, PARAF_COL = cM - 1; // indeks 0-based
   const statusLbl = k => KEJADIAN_STATUS_LABEL[k.status] || k.status || "";
   let r0 = 5;
   for (let di = 0; di < days.length; di++) {
@@ -12973,13 +13040,17 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
       else if (k.category === "Pekerjaan Pihak Ketiga" && key) (thirdByKey[key] = thirdByKey[key] || []).push(k);
       else others.push(k);
     });
-    // ---- keterangan: FO cut, kejadian lain, izin/cuti (kalau tidak ada kejadian: kondisi aman) ----
+    // ---- keterangan: FO cut, kejadian lain, izin/cuti/tidak masuk (kalau tidak ada kejadian: kondisi aman) ----
     const ket = [];
     foAll.forEach(k => ket.push({ t: "FO CUT: " + (k.title || String(k.note || "").split("\n")[0].slice(0, 60)) + (k.darurat ? " (DARURAT)" : "") + " — " + statusLbl(k), red: true }));
     others.forEach(k => ket.push({ t: "Kejadian (" + (k.category || "-") + "): " + (k.title || String(k.note || "").split("\n")[0].slice(0, 60)) + " — " + statusLbl(k) }));
     const grouped = {};
     d.leaves.forEach(l => { grouped[l.name] = l; });
     Object.values(grouped).forEach(l => ket.push({ t: "Izin/Cuti: " + l.name + (l.from !== l.to ? " (" + teamReportDdMm(l.from) + " s/d " + teamReportDdMm(l.to) + ")" : "") }));
+    // siapa yang masuk & tidak masuk (yang tidak masuk karena alpa / izin tanpa pengajuan / belum absen ikut dicatat di keterangan)
+    const att = teamReportAttendance(d.date, areaId);
+    if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
+    att.tidak.filter(x => !grouped[x.name]).forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
     if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
     const man = manualFor(d.date);
     const manSeg = k => (man && man.segs && man.segs[k]) || null;
@@ -12989,13 +13060,12 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
       const ms = manSeg(seg.key);
       if (ms && ms.ada) ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (String(ms.note || "").trim() || "ada pekerjaan (tanpa keterangan)") });
     });
-    // siapa yang masuk & tidak masuk
-    const att = teamReportAttendance(d.date, areaId);
-    if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
-    const petLines = att.hadir.length + att.tidak.length + 1 + (att.tidak.length ? 1 : 0);
-    const estLines = ket.reduce((a, x) => a + Math.max(1, Math.ceil(x.t.length / 42)), 0);
-    const rowH = Math.max(15, Math.ceil(Math.max(estLines, petLines) * 12.5 / BLOCK) + 2);
-    for (let k = 0; k < BLOCK; k++) ws.getRow(r0 + k).height = rowH;
+    const photos = d.kejadian.map(k => k.photo).filter(p => typeof p === "string" && /^data:image\//.test(p)).slice(0, 4);
+    // jumlah baris blok: minimal 6 (seperti contoh), bertambah bila petugas / keterangan / foto lebih banyak
+    const ketChars = Math.max(10, Math.floor(COLS[cK - 1].w * 2.3));
+    const estLines = ket.reduce((a, x) => a + Math.max(1, Math.ceil(x.t.length / ketChars)), 0);
+    const BLOCK = Math.max(6, att.hadir.length, Math.ceil(estLines * (REPORT_FONT_SIZE + 1.3) / ROW_PT), photos.length ? 10 : 0);
+    for (let k = 0; k < BLOCK; k++) ws.getRow(r0 + k).height = ROW_PT;
     const merge = (col, text) => {
       ws.mergeCells(r0, col, r0 + BLOCK - 1, col);
       const c = ws.getCell(r0, col);
@@ -13028,38 +13098,32 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
         const c = ws.getCell(r0 + li, 4 + si);
         c.value = t;
         c.font = { ...FONT, bold: (li === 1 && third) || (li === 0 && fo), color: li === 0 && fo ? RED : undefined };
-        c.alignment = { vertical: "middle", horizontal: "left", wrapText: false };
+        c.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
       });
     });
     // keterangan (rich text agar FO CUT merah & tebal)
-    ws.mergeCells(r0, 11, r0 + BLOCK - 1, 11);
-    const kc = ws.getCell(r0, 11);
+    ws.mergeCells(r0, cK, r0 + BLOCK - 1, cK);
+    const kc = ws.getCell(r0, cK);
     const rich = [];
     ket.forEach((x, i) => rich.push({ text: x.t + (i < ket.length - 1 ? "\n" : ""), font: { ...FONT, bold: !!x.red, color: x.red ? RED : undefined } }));
     kc.value = { richText: rich };
-    kc.alignment = { horizontal: "left", vertical: "middle", wrapText: true };
-    // petugas: yang masuk, lalu yang tidak masuk (izin/cuti, alpa, belum absen)
-    ws.mergeCells(r0, 12, r0 + BLOCK - 1, 12);
-    const pr = [];
-    pr.push({ text: "Masuk (" + att.hadir.length + "):\n", font: { ...FONT, bold: true } });
-    att.hadir.forEach((x, i) => pr.push({ text: x.name + (x.tag ? " (" + x.tag + ")" : "") + (i < att.hadir.length - 1 || att.tidak.length ? "\n" : ""), font: FONT }));
-    if (att.tidak.length) {
-      pr.push({ text: "Tidak masuk (" + att.tidak.length + "):\n", font: { ...FONT, bold: true, color: RED } });
-      att.tidak.forEach((x, i) => pr.push({ text: x.name + " — " + x.tag + (i < att.tidak.length - 1 ? "\n" : ""), font: { ...FONT, italic: true, color: RED } }));
-    }
-    const pc = ws.getCell(r0, 12);
-    pc.value = { richText: pr };
-    pc.alignment = { horizontal: "left", vertical: "middle", wrapText: true };
-    // paraf
-    ws.mergeCells(r0, 13, r0 + BLOCK - 2, 13);
-    const sc = ws.getCell(r0 + BLOCK - 1, 13);
-    sc.value = signer;
+    kc.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    // petugas yang bertugas: satu nama per baris (seperti contoh)
+    att.hadir.forEach((x, i) => {
+      const c = ws.getCell(r0 + i, cL);
+      c.value = x.name;
+      c.font = FONT;
+      c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    });
+    // paraf: gambar paraf pembuat + nama pembuat di baris terakhir (seperti contoh)
+    ws.mergeCells(r0, cM, r0 + BLOCK - 2, cM);
+    const sc = ws.getCell(r0 + BLOCK - 1, cM);
+    sc.value = SIGNERS[0].name;
     sc.font = FONT;
-    sc.alignment = { horizontal: "center", vertical: "middle" };
+    sc.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     // gambar (foto laporan kejadian hari itu, maks. 4, tersusun 2x2)
-    ws.mergeCells(r0, 10, r0 + BLOCK - 1, 10);
-    const photos = d.kejadian.map(k => k.photo).filter(p => typeof p === "string" && /^data:image\//.test(p)).slice(0, 4);
-    const rowPx = ptToPx(rowH);
+    ws.mergeCells(r0, cG, r0 + BLOCK - 1, cG);
+    const rowPx = ptToPx(ROW_PT);
     const boxW = colPx(GAMBAR_COL) - 6, boxH = rowPx * BLOCK - 6;
     const cellW = photos.length > 1 ? boxW / 2 - 2 : boxW;
     const cellH = photos.length > 2 ? boxH / 2 - 2 : boxH;
@@ -13078,7 +13142,8 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
       const w = Math.round(bh * parafRatio * k3), hgt = Math.round(bh * k3);
       ws.addImage(parafId, { tl: { col: PARAF_COL + (colPx(PARAF_COL) - w) / 2 / colPx(PARAF_COL), row: r0 - 1 + 2 / rowPx }, ext: { width: w, height: hgt }, editAs: "oneCell" });
     }
-    for (let k = 0; k < BLOCK; k++) for (let c = 1; c <= 13; c++) ws.getCell(r0 + k, c).border = border;
+    // garis: hanya bingkai luar tiap kolom per hari (tanpa garis antar-baris), seperti contoh
+    for (let k = 0; k < BLOCK; k++) for (let c = 1; c <= cM; c++) ws.getCell(r0 + k, c).border = { left: thin, right: thin, top: k === 0 ? thin : undefined, bottom: k === BLOCK - 1 ? thin : undefined };
     r0 += BLOCK;
   }
   // ---- catatan jalur & tanda tangan (sesuai contoh) ----
@@ -13087,30 +13152,32 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   if (noteLines.length) {
     ws.getCell(r0, 2).value = "Catatan";
     ws.getCell(r0, 2).font = FONT;
-    noteLines.forEach((t, i) => { const c = ws.getCell(r0 + i, 3); c.value = t; c.font = FONT; c.alignment = { horizontal: "left", vertical: "middle" }; });
+    noteLines.forEach((t, i) => { ws.getRow(r0 + i).height = 7; const c = ws.getCell(r0 + i, 3); c.value = t; c.font = FONT; c.alignment = { horizontal: "left", vertical: "middle" }; });
     r0 += noteLines.length + 1;
   }
-  const signers = (cfg.signers || []).filter(x => x && (x.name || x.title)).slice(0, 3);
+  const signers = SIGNERS;
   if (signers.length) {
+    for (let k = 0; k < 6; k++) ws.getRow(r0 + k).height = 9;
     signers.forEach((x, i) => {
       const col = 4 + i;
-      const head = ws.getCell(r0, col); head.value = x.role || ""; head.font = FONT; head.alignment = { horizontal: "center" };
-      const nm = ws.getCell(r0 + 4, col); nm.value = x.name || ""; nm.font = { ...FONT, bold: true }; nm.alignment = { horizontal: "center" };
-      const tt = ws.getCell(r0 + 5, col); tt.value = x.title || ""; tt.font = { ...FONT, bold: true }; tt.alignment = { horizontal: "center" };
+      const head = ws.getCell(r0, col); head.value = x.role || ""; head.font = { ...FONT, size: 6 }; head.alignment = { horizontal: "center" };
+      const nm = ws.getCell(r0 + 4, col); nm.value = x.name || ""; nm.font = { ...FONT, size: 6, bold: true }; nm.alignment = { horizontal: "center" };
+      const tt = ws.getCell(r0 + 5, col); tt.value = x.title || ""; tt.font = { ...FONT, size: 6, bold: true }; tt.alignment = { horizontal: "center" };
     });
     r0 += 6;
   }
-  ws.pageSetup.printArea = "A1:M" + r0;
+  ws.pageSetup.printArea = "A1:" + ws.getColumn(cM).letter + r0;
   // ---- sheet 2: rekap kehadiran tim ----
+  const FONT2 = { name: "Arial", size: 9 };
   const recap = buildTeamReportRecap(monthKey, areaId);
   const ws2 = wb.addWorksheet("Rekap Kehadiran Tim");
   ws2.columns = [{ width: 5 }, { width: 28 }, { width: 11 }, { width: 11 }, { width: 13 }, { width: 14 }, { width: 9 }, { width: 16 }, { width: 11 }];
   ws2.getCell(1, 1).value = "REKAP KEHADIRAN & KEJADIAN TIM — " + monthLabel;
-  ws2.getCell(1, 1).font = { ...FONT, bold: true, size: 10 };
+  ws2.getCell(1, 1).font = { ...FONT2, bold: true, size: 10 };
   ["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"].forEach((t, i) => {
     const c = ws2.getCell(3, i + 1);
     c.value = t;
-    c.font = { ...FONT, bold: true };
+    c.font = { ...FONT2, bold: true };
     c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF9C9A62" } };
     c.border = border;
@@ -13119,7 +13186,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     [i + 1, x.name, x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut].forEach((v, ci) => {
       const c = ws2.getCell(4 + i, ci + 1);
       c.value = v;
-      c.font = FONT;
+      c.font = FONT2;
       c.border = border;
       c.alignment = { horizontal: ci === 1 ? "left" : "center", vertical: "middle" };
     });
@@ -13136,430 +13203,261 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
 }
 
 
-
 /* ======================= LAPORAN KEGIATAN TIM — VERSI PDF (model sama dengan Excel) ======================= */
-
 function teamReportPdfSafe(t) {
-
   return String(t == null ? "" : t).replace(/[\u2012-\u2015]/g, "-").replace(/\u2026/g, "...").replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "");
-
 }
-
 // Isi satu hari: keterangan (FO Cut, kejadian lain, pekerjaan pihak ke-3, izin/cuti), petugas masuk/tidak masuk, dan teks tiap jalur.
-
 function teamReportDayEntry(d, areaId, manualFor, cfg) {
-
   const statusLbl = k => KEJADIAN_STATUS_LABEL[k.status] || k.status || "";
-
   const firstLine = k => k.title || String(k.note || "").split("\n")[0].slice(0, 60);
-
   const thirdByKey = {}, foByKey = {}, foAll = [], others = [];
-
   d.kejadian.forEach(k => {
-
     const key = teamReportSegmentOf(k);
-
     if (teamReportIsFoCut(k)) { foAll.push(k); if (key) (foByKey[key] = foByKey[key] || []).push(k); }
-
     else if (k.category === "Pekerjaan Pihak Ketiga" && key) (thirdByKey[key] = thirdByKey[key] || []).push(k);
-
     else others.push(k);
-
   });
-
   const man = manualFor(d.date);
-
   const manSeg = k => (man && man.segs && man.segs[k]) || null;
-
   const ket = [];
-
   foAll.forEach(k => ket.push({ t: "FO CUT: " + firstLine(k) + (k.darurat ? " (DARURAT)" : "") + " - " + statusLbl(k), red: true, bold: true }));
-
   others.forEach(k => ket.push({ t: "Kejadian (" + (k.category || "-") + "): " + firstLine(k) + " - " + statusLbl(k) }));
-
   const grouped = {};
-
   d.leaves.forEach(l => { grouped[l.name] = l; });
-
   Object.values(grouped).forEach(l => ket.push({ t: "Izin/Cuti: " + l.name + (l.from !== l.to ? " (" + teamReportDdMm(l.from) + " s/d " + teamReportDdMm(l.to) + ")" : "") }));
-
   if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
-
   TEAM_REPORT_SEGMENTS.forEach(seg => {
-
     (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + firstLine(k), bold: true }));
-
     const ms = manSeg(seg.key);
-
     if (ms && ms.ada) ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (String(ms.note || "").trim() || "ada pekerjaan (tanpa keterangan)"), bold: true });
-
   });
-
   const att = teamReportAttendance(d.date, areaId);
-
   if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
-
-  const pet = [{ t: "Masuk (" + att.hadir.length + "):", bold: true }];
-
-  att.hadir.forEach(x => pet.push({ t: x.name + (x.tag ? " (" + x.tag + ")" : "") }));
-
-  if (att.tidak.length) {
-
-    pet.push({ t: "Tidak masuk (" + att.tidak.length + "):", bold: true, red: true });
-
-    att.tidak.forEach(x => pet.push({ t: x.name + " - " + x.tag, italic: true, red: true }));
-
-  }
-
+  att.tidak.filter(x => !grouped[x.name]).forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
+  const pet = att.hadir.map(x => ({ t: x.name }));
   const start = d.start || "-", end = d.end || "-";
-
   const segs = {};
-
   TEAM_REPORT_SEGMENTS.forEach(seg => {
-
     const third = !!(thirdByKey[seg.key] && thirdByKey[seg.key].length) || !!(manSeg(seg.key) && manSeg(seg.key).ada);
-
     const fo = !!foByKey[seg.key];
-
     const lines = seg.galvanis ? [
-
       { t: fo ? "TERJADI FO CUT di jalur " + seg.short + " (lihat Keterangan)" : "Patroli rutin sepanjang jalur " + seg.label + " terpantau aman.", red: fo, bold: fo },
-
       { t: third ? "Terpantau ada pekerjaan pihak ketiga di jalur " + seg.short : "tidak ada aktifitas pekerjaan pihak ke 3 di jalur " + seg.short, bold: third },
-
       { t: "jalur galvanis terpantau aman" },
-
       { t: "jalur fo masih dalam pengawalan dan terpantau aman." }
-
     ] : [
-
       { t: fo ? "TERJADI FO CUT di jalur " + seg.short + " (lihat Keterangan)" : "Patroli rutin jalur " + seg.label + " terpantau aman.", red: fo, bold: fo },
-
       { t: third ? "Terdapat pekerjaan pihak ketiga di jalur fo." : "tidak ditemukan adanya pekerjaan pihak ketiga di jalur fo.", bold: third },
-
       { t: "jalur fo masih dalam pengawalan dan terpantau aman." }
-
     ];
-
     lines.push({ t: "Mulai patroli : " + start }, { t: "Selesai patroli : " + end });
-
     segs[seg.key] = lines;
-
   });
-
   return { ket, pet, segs, condition: (man && man.condition) || cfg.condition };
-
 }
-
 function teamReportPdfRich(doc, items, w, fs, draw, x, y, h) {
-
   const lh = fs * 0.3528 * 1.22;
-
   const lines = [];
-
   items.forEach(it => {
-
     doc.setFont("helvetica", it.bold ? "bold" : it.italic ? "italic" : "normal");
-
     doc.setFontSize(fs);
-
     doc.splitTextToSize(teamReportPdfSafe(it.t), w).forEach(l => lines.push({ l, it }));
-
   });
-
   const total = lines.length * lh;
-
   if (!draw) return total;
-
   let cy = y + Math.max(0.8, (h - total) / 2) + fs * 0.3528 * 0.85;
-
   lines.forEach(({ l, it }) => {
-
     doc.setFont("helvetica", it.bold ? "bold" : it.italic ? "italic" : "normal");
-
     doc.setFontSize(fs);
-
     if (it.red) doc.setTextColor(192, 0, 0); else doc.setTextColor(0, 0, 0);
-
     doc.text(l, x, cy);
-
     cy += lh;
-
   });
-
   doc.setTextColor(0, 0, 0);
-
   return total;
-
 }
-
-async function exportTeamActivityReportPDF({ monthKey, areaId, cfg, user }) {
-
+function teamReportLoadScript(src) {
+  return new Promise((res, rej) => {
+    const el = document.createElement("script");
+    el.src = src;
+    el.onload = () => res();
+    el.onerror = () => rej(new Error("gagal memuat " + src));
+    document.head.appendChild(el);
+  });
+}
+// Kalau pustaka PDF belum termuat (koneksi lambat / diblokir), coba muat ulang sekali lagi sebelum menyerah.
+async function teamReportEnsurePdfLib() {
+  if (window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable) return;
+  if (!(window.jspdf && window.jspdf.jsPDF)) await teamReportLoadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+  if (!(window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable)) await teamReportLoadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+}
+async function exportTeamActivityReportPDF(args) {
+  let step = "mulai";
+  try {
+    return await exportTeamActivityReportPDFCore(args, t => { step = t; });
+  } catch (e) {
+    console.error("Laporan PDF gagal pada tahap:", step, e);
+    throw new Error("Gagal membuat PDF (tahap: " + step + "). " + ((e && e.message) || e));
+  }
+}
+async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, mark) {
+  teamReportApplyRoutes(cfg, areaId);
+  mark("memuat pustaka PDF");
+  try { await teamReportEnsurePdfLib(); } catch (e) { throw new Error("Pustaka PDF belum termuat. Periksa koneksi internet lalu coba lagi."); }
   if (!window.jspdf || !window.jspdf.jsPDF) throw new Error("Pustaka PDF belum termuat. Periksa koneksi internet lalu coba lagi.");
-
+  mark("mengambil data laporan");
   const manual = await teamDailyLoad(monthKey);
-
   const areaKey = areaId || "all";
-
   const manualFor = date => { const m = manual[date]; return m ? (m[areaKey] || m.all || null) : null; };
-
   const days = buildTeamReportDays(monthKey, areaId, Object.keys(manual).filter(dt => manualFor(dt)));
-
   if (!days.length) throw new Error("Belum ada data patroli, presensi, laporan kejadian, atau izin/cuti pada bulan tersebut.");
-
   const monthLabel = new Date(monthKey + "-01T00:00:00").toLocaleDateString("id-ID", { month: "long", year: "numeric" }).toUpperCase();
-
   const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-
-  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 7;
-
-  const FS = 6.2, PAD = 1.2;
-
-  const segList = TEAM_REPORT_SEGMENTS.filter(sg => sg.key !== "osp2"); // kolom "OSP TELIN RUAS 2" disembunyikan seperti di contoh Excel
-
-  const widths = [7, 15, 17, ...segList.map(() => 32), 27, 40, 33, 16];
-
-  const iGambar = 3 + segList.length, iKet = iGambar + 1, iPet = iKet + 1, iParaf = iPet + 1;
-
+  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 14;
+  const FS = 7, PAD = 2; // gaya mengikuti PDF Laporan Kejadian Patroli (font 7, padding 2)
+  const segList = TEAM_REPORT_SEGMENTS.slice(); // jalur kabel sesuai pilihan di form
+  const SIGNERS = teamReportSigners(cfg, user);
+  const segW = Math.max(18, Math.min(36, Math.floor((269 - 8 - 18 - 20 - 18 - 34 - 26 - 20) / Math.max(1, segList.length))));
+  const widths = [8, 18, 20, ...segList.map(() => segW), 18, 34, 26, 20];
+  const iGambar = 3 + segList.length, iKet = iGambar + 1, iPet = iKet + 1, iParaf = iPet + 1; // kolom PARAF: paraf + nama pembuat laporan (Dibuat oleh)
   let parafUrl = null;
-
   try { parafUrl = localStorage.getItem(teamReportParafKey(user)); } catch (e) {}
-
   const parafIm = parafUrl && /^data:image\//.test(parafUrl) ? await teamReportLoadImage(parafUrl) : null;
-
-  const signer = teamReportPdfSafe((cfg.signer || (user && user.name) || "").trim());
-
+  mark("menyiapkan isi harian & foto");
   // siapkan data tiap hari (+ muat foto kejadian)
-
   const meta = [];
-
   for (const d of days) {
-
     const e = teamReportDayEntry(d, areaId, manualFor, cfg);
-
     const photoUrls = d.kejadian.map(k => k.photo).filter(p => typeof p === "string" && /^data:image\//.test(p)).slice(0, 4);
-
     const photos = [];
-
     for (const u of photoUrls) { const im = await teamReportLoadImage(u); if (im) photos.push({ url: u, w: im.width, h: im.height }); }
-
     // tinggi baris = yang paling tinggi di antara kolom berisi teks (tiap jalur, keterangan, petugas) / foto
-
     let need = 14;
-
     segList.forEach((sg, i) => { need = Math.max(need, teamReportPdfRich(doc, e.segs[sg.key], widths[3 + i] - 2 * PAD, FS, false) + 2 * PAD); });
-
     need = Math.max(need, teamReportPdfRich(doc, e.ket, widths[iKet] - 2 * PAD, FS, false) + 2 * PAD);
-
     need = Math.max(need, teamReportPdfRich(doc, e.pet, widths[iPet] - 2 * PAD, FS, false) + 2 * PAD);
-
     if (photos.length) need = Math.max(need, 26);
-
     if (parafIm) need = Math.max(need, 18);
-
     meta.push({ d, e, photos, h: need });
-
   }
-
   const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...segList.map(sg => sg.head), "GAMBAR", "KETERANGAN", "PETUGAS", "PARAF"];
-
   const body = meta.map((m, i) => {
-
     const [yy, mm, dd] = m.d.date.split("-");
-
     const row = [{ content: String(i + 1), styles: { minCellHeight: m.h } }, dd + "-" + mm + "-" + yy.slice(2), teamReportPdfSafe(m.e.condition)];
-
     segList.forEach(() => row.push(""));
-
     row.push("", "", "", "");
-
     return row;
-
   });
-
+  mark("menggambar tabel");
   const title = (cfg.title || "").split("\n").join(" ");
-
-  doc.setFont("helvetica", "bold"); doc.setFontSize(9);
-
-  doc.text(doc.splitTextToSize(teamReportPdfSafe(title), PW - 2 * M), M, 9);
-
-  doc.setFontSize(7.5);
-
-  doc.text(doc.splitTextToSize(teamReportPdfSafe("LOKASI : " + (cfg.location || "")), PW - 2 * M), M, 14);
-
-  doc.text("BULAN " + monthLabel, M, 19);
-
+  doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(15, 27, 51);
+  doc.text(doc.splitTextToSize(teamReportPdfSafe(title), PW - 2 * M), M, 15);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(100, 116, 139);
+  doc.text(teamReportPdfSafe("Dibuat pada " + new Date().toLocaleString("id-ID") + " \u00b7 Bulan " + monthLabel + " \u00b7 " + days.length + " hari"), M, 21);
+  doc.text(doc.splitTextToSize(teamReportPdfSafe("Lokasi: " + (cfg.location || "")), PW - 2 * M), M, 25.5);
+  doc.setTextColor(0, 0, 0);
   doc.autoTable({
-
     head: [HEAD.map(t => teamReportPdfSafe(t))],
-
     body,
-
-    startY: 21,
-
-    margin: { left: M, right: M, top: 10, bottom: 10 },
-
+    startY: 30,
+    margin: { left: M, right: M, top: 12, bottom: 12 },
     theme: "grid",
-
     rowPageBreak: "avoid",
-
-    styles: { font: "helvetica", fontSize: FS, cellPadding: PAD, lineColor: [0, 0, 0], lineWidth: 0.2, textColor: [0, 0, 0], valign: "middle", overflow: "linebreak" },
-
-    headStyles: { fillColor: [156, 154, 98], textColor: [0, 0, 0], halign: "center", valign: "middle", fontStyle: "bold" },
-
-    columnStyles: Object.fromEntries(widths.map((w, i) => [i, { cellWidth: w, halign: i < 3 ? "center" : "left" }])),
-
+    styles: { font: "helvetica", fontSize: FS, cellPadding: PAD, lineColor: [214, 220, 229], lineWidth: 0.1, textColor: [30, 41, 59], valign: "top", overflow: "linebreak", fillColor: [255, 255, 255] },
+    alternateRowStyles: { fillColor: [244, 246, 249] },
+    headStyles: { fillColor: [15, 27, 51], textColor: [255, 255, 255], halign: "left", valign: "middle", fontStyle: "bold", fontSize: 8 },
+    columnStyles: Object.fromEntries(widths.map((w, i) => [i, { cellWidth: w, halign: "left" }])),
     didDrawCell: data => {
-
       if (data.section !== "body") return;
-
       const m = meta[data.row.index], c = data.cell, ci = data.column.index;
-
       if (!m) return;
-
       const x = c.x + PAD, y = c.y, w = c.width - 2 * PAD, h = c.height;
-
       if (ci >= 3 && ci < 3 + segList.length) teamReportPdfRich(doc, m.e.segs[segList[ci - 3].key], w, FS, true, x, y, h);
-
       else if (ci === iKet) teamReportPdfRich(doc, m.e.ket, w, FS, true, x, y, h);
-
       else if (ci === iPet) teamReportPdfRich(doc, m.e.pet, w, FS, true, x, y, h);
-
       else if (ci === iGambar && m.photos.length) {
-
         const n = m.photos.length, cols = n > 1 ? 2 : 1, rows = n > 2 ? 2 : 1;
-
         const cw = (c.width - 2) / cols - 1, ch = (c.height - 2) / rows - 1;
-
         m.photos.forEach((p, pi) => {
-
           const k = Math.min(cw / p.w, ch / p.h), iw = p.w * k, ih = p.h * k;
-
           const gx = c.x + 1 + (pi % cols) * (cw + 1), gy = c.y + 1 + Math.floor(pi / cols) * (ch + 1);
-
           try { doc.addImage(p.url, /^data:image\/png/i.test(p.url) ? "PNG" : "JPEG", gx + (cw - iw) / 2, gy + (ch - ih) / 2, iw, ih); } catch (er) {}
-
         });
-
       } else if (ci === iParaf) {
-
-        if (parafIm) {
-
+        if (ci === iParaf && parafIm) {
           const bh = Math.max(6, c.height - 8), bw = c.width - 3, k = Math.min(bw / parafIm.width, bh / parafIm.height);
-
           const iw = parafIm.width * k, ih = parafIm.height * k;
-
           try { doc.addImage(parafUrl, "PNG", c.x + (c.width - iw) / 2, c.y + 1, iw, ih); } catch (er) {}
-
         }
-
         doc.setFont("helvetica", "normal"); doc.setFontSize(FS); doc.setTextColor(0, 0, 0);
-
-        doc.text(doc.splitTextToSize(signer, c.width - 2).slice(0, 2), c.x + c.width / 2, c.y + c.height - 2.2, { align: "center" });
-
+        const nm = teamReportPdfSafe(SIGNERS[0].name);
+        const nmLines = doc.splitTextToSize(nm, c.width - 2).slice(0, 3);
+        doc.text(nmLines, c.x + c.width / 2, c.y + c.height - 1.6 - (nmLines.length - 1) * FS * 0.3528 * 1.2, { align: "center" });
       }
-
     }
-
   });
-
+  mark("catatan & tanda tangan");
   // ---- catatan jalur & tanda tangan ----
-
   let y = doc.lastAutoTable.finalY + 6;
-
   const noteLines = String(cfg.notes || "").split("\n").map(x => x.trimEnd()).filter(x => x.trim());
-
-  const signers = (cfg.signers || []).filter(x => x && (x.name || x.title)).slice(0, 3);
-
+  const signers = SIGNERS;
   const needH = (noteLines.length ? noteLines.length * 3.4 + 6 : 0) + (signers.length ? 34 : 0);
-
   if (y + needH > PH - 10) { doc.addPage(); y = 14; }
-
   if (noteLines.length) {
-
     doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(0, 0, 0);
-
     doc.text("Catatan", M, y);
-
     noteLines.forEach((t, i) => doc.text(teamReportPdfSafe(t), M + 16, y + i * 3.4));
-
     y += noteLines.length * 3.4 + 6;
-
   }
-
   if (signers.length) {
-
     const colW = (PW - 2 * M) / 3;
-
     signers.forEach((x, i) => {
-
       const cx = M + colW * i + colW / 2;
-
       doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
-
       doc.text(teamReportPdfSafe(x.role || ""), cx, y, { align: "center" });
-
       doc.setFont("helvetica", "bold");
-
       doc.text(teamReportPdfSafe(x.name || ""), cx, y + 24, { align: "center" });
-
       doc.text(teamReportPdfSafe(x.title || ""), cx, y + 28, { align: "center" });
-
     });
-
   }
-
+  mark("rekap kehadiran");
   // ---- halaman rekap kehadiran tim ----
-
   const recap = buildTeamReportRecap(monthKey, areaId);
-
   doc.addPage();
-
-  doc.setFont("helvetica", "bold"); doc.setFontSize(10); doc.setTextColor(0, 0, 0);
-
-  doc.text(teamReportPdfSafe("REKAP KEHADIRAN & KEJADIAN TIM - " + monthLabel), M, 12);
-
+  doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(15, 27, 51);
+  doc.text(teamReportPdfSafe("Rekap Kehadiran & Kejadian Tim - " + monthLabel), M, 15);
+  doc.setTextColor(0, 0, 0);
   doc.autoTable({
-
     head: [["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"]],
-
     body: recap.map((x, i) => [i + 1, teamReportPdfSafe(x.name), x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut]),
-
-    startY: 16,
-
-    margin: { left: M, right: M, bottom: 10 },
-
+    startY: 22,
+    margin: { left: M, right: M, bottom: 12 },
     theme: "grid",
-
-    styles: { font: "helvetica", fontSize: 8, cellPadding: 1.8, lineColor: [0, 0, 0], lineWidth: 0.2, textColor: [0, 0, 0], halign: "center" },
-
-    headStyles: { fillColor: [156, 154, 98], textColor: [0, 0, 0], fontStyle: "bold" },
-
+    styles: { font: "helvetica", fontSize: 8, cellPadding: 2, lineColor: [214, 220, 229], lineWidth: 0.1, textColor: [30, 41, 59], halign: "center", fillColor: [255, 255, 255] },
+    alternateRowStyles: { fillColor: [244, 246, 249] },
+    headStyles: { fillColor: [15, 27, 51], textColor: [255, 255, 255], fontStyle: "bold" },
     columnStyles: { 1: { halign: "left", cellWidth: 70 } }
-
   });
-
   // nomor halaman
-
   const total = doc.getNumberOfPages();
-
   for (let p = 1; p <= total; p++) {
-
     doc.setPage(p);
-
     doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(110, 110, 110);
-
     doc.text("Halaman " + p + " / " + total, PW - M, PH - 4, { align: "right" });
-
   }
-
-  doc.save("Laporan_Patroli_Bulan_" + monthLabel.replace(/\s+/g, "_") + (areaId && areaId !== "all" ? "_" + getAreaName(areaId).replace(/\s+/g, "-") : "") + ".pdf");
-
+  mark("menyimpan file");
+  const fname = "Laporan_Patroli_Bulan_" + monthLabel.replace(/\s+/g, "_") + (areaId && areaId !== "all" ? "_" + getAreaName(areaId).replace(/\s+/g, "-") : "") + ".pdf";
+  const blob = doc.output("blob");
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = fname; a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { a.remove(); }, 1500);
+  setTimeout(() => { URL.revokeObjectURL(url); }, 60000);
   return days.length;
-
 }
-
-
 
 function TeamDailyInputModal({ user, areaId: areaIdIn, onClose }) {
   const h = React.createElement;
@@ -13567,6 +13465,7 @@ function TeamDailyInputModal({ user, areaId: areaIdIn, onClose }) {
   const [date, setDate] = useState(todayDateStrWITA(getTrustedNow()));
   const [areaId, setAreaId] = useState(areaIdIn || "all");
   const cfg0 = teamReportCfgLoad();
+  teamReportApplyRoutes(cfg0, areaId);
   const emptySegs = () => { const o = {}; TEAM_REPORT_SEGMENTS.forEach(sg => { o[sg.key] = { ada: false, note: "" }; }); return o; };
   const [segs, setSegs] = useState(emptySegs());
   const [condition, setCondition] = useState(cfg0.condition);
@@ -13620,7 +13519,7 @@ function TeamDailyInputModal({ user, areaId: areaIdIn, onClose }) {
         loading && h("div", { className: "flex", style: { alignItems: "center", gap: 8, fontSize: 13, color: "var(--t-muted)" } }, h(Icon, { name: "loader-2", size: 14, className: "spin" }), "Memuat data tanggal ini…"),
         TEAM_REPORT_SEGMENTS.map(sg => {
           const auto = autoThird(sg.key);
-          const sv = segs[sg.key];
+          const sv = segs[sg.key] || { ada: false, note: "" };
           return h("div", { key: sg.key, style: { border: "1px solid var(--line)", borderRadius: 12, padding: 12 } },
             h("p", { style: { fontSize: 12.5, fontWeight: 700, color: "var(--navy-900)" } }, sg.head),
             auto.length > 0 && h("p", { style: { fontSize: 11.5, color: "var(--amber)", marginTop: 4 } }, "Dari laporan kejadian: " + auto.length + " pekerjaan pihak ke-3 (otomatis masuk laporan)"),
@@ -13646,6 +13545,7 @@ function TeamReportModal({ user, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showDaily, setShowDaily] = useState(false);
+  const [newRoute, setNewRoute] = useState("");
   const upd = (k, v) => setCfg(c => ({ ...c, [k]: v }));
   const updSigner = (i, k, v) => setCfg(c => ({ ...c, signers: c.signers.map((x, j) => j === i ? { ...x, [k]: v } : x) }));
   function pickParaf(e) {
@@ -13678,7 +13578,7 @@ function TeamReportModal({ user, onClose }) {
     try {
       const cutoff = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
       if (`${monthKey}-01` < cutoff && !oldRecordsCache[monthKey]) await ensureRecordsForMonthLoaded(monthKey);
-      teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers });
+      teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes });
       if (kind === "pdf") await exportTeamActivityReportPDF({ monthKey, areaId, cfg, user });
       else await exportTeamActivityReport({ monthKey, areaId, cfg, user });
       onClose();
@@ -13688,6 +13588,26 @@ function TeamReportModal({ user, onClose }) {
       setBusy(false);
     }
   }
+  const grp = teamReportAreaGroup(areaId);
+  const routeKeys = teamReportSelectedKeys(cfg, areaId);
+  const toggleRoute = key => setCfg(c => { const cur = teamReportSelectedKeys(c, areaId); const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]; return { ...c, routes: { ...(c.routes || {}), [grp]: next } }; });
+  const addRoute = () => {
+    const name = newRoute.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    const key = teamReportCustomKey(name);
+    setCfg(c => {
+      const known = teamReportAllRoutes(c).some(x => x.key === key);
+      const custom = known ? (c.customRoutes || []) : [...(c.customRoutes || []), { key, name }];
+      const cur = teamReportSelectedKeys(c, areaId);
+      return { ...c, customRoutes: custom, routes: { ...(c.routes || {}), [grp]: cur.includes(key) ? cur : [...cur, key] } };
+    });
+    setNewRoute("");
+  };
+  const removeRoute = key => setCfg(c => ({ ...c, customRoutes: (c.customRoutes || []).filter(x => x.key !== key), routes: Object.fromEntries(Object.entries(c.routes || {}).map(([g, v]) => [g, (v || []).filter(k => k !== key)])) }));
+  const routeRow = (r, removable) => h("div", { key: r.key, style: { display: "flex", alignItems: "center", gap: 8, padding: "3px 0" } },
+    h("label", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", flex: 1 } }, h("input", { type: "checkbox", checked: routeKeys.includes(r.key), onChange: () => toggleRoute(r.key) }), r.name),
+    removable && h("button", { type: "button", onClick: () => removeRoute(r.key), style: { fontSize: 12, color: "var(--red)", textDecoration: "underline" } }, "Hapus"));
+  const routeGroups = [...TEAM_ROUTE_CATALOG.map(g => ({ title: g.title, items: g.items, removable: false })), ...((cfg.customRoutes || []).length ? [{ title: "Tambahan", items: (cfg.customRoutes || []).map(teamReportCustomRoute), removable: true }] : [])];
   const field = (label, key, multiline) => h("div", null,
     h("label", { className: "label" }, label),
     multiline ? h("textarea", { className: "input", rows: 2, value: cfg[key], onChange: e => upd(key, e.target.value), style: { resize: "vertical", fontFamily: "inherit" } })
@@ -13709,21 +13629,31 @@ function TeamReportModal({ user, onClose }) {
               getVisibleAreas().map(a => h("option", { key: a.id, value: a.id }, a.name))))),
         h("div", { style: { background: "var(--accent-50)", borderRadius: 12, padding: "10px 12px", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", flexWrap: "wrap" } },
           h("p", { style: { fontSize: 12.5, color: "var(--navy-900)", flex: 1, minWidth: 180 } }, "Catat harian: tidak ada / ada pekerjaan pihak ke-3 per jalur, dan lihat siapa yang masuk atau tidak."),
-          h(Button, { variant: "outline", size: "sm", onClick: () => setShowDaily(true) }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
+          h(Button, { variant: "outline", size: "sm", onClick: () => { teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, notes: cfg.notes, signers: cfg.signers, routes: cfg.routes, customRoutes: cfg.customRoutes }); setShowDaily(true); } }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
+        h("div", null,
+          h("label", { className: "label" }, "Jalur kabel di laporan (pilihan untuk area " + (grp === "NITA" ? "NITA" : "NIT / lainnya") + ")"),
+          h("div", { style: { border: "1px solid var(--line)", borderRadius: 12, padding: "8px 12px" } },
+            routeGroups.map(g => h("div", { key: g.title, style: { marginBottom: 6 } },
+              h("p", { style: { fontSize: 11.5, fontWeight: 700, color: "var(--navy-700)", marginTop: 4 } }, g.title),
+              g.items.map(r => routeRow(r, g.removable)))),
+            h("div", { className: "flex", style: { gap: 8, marginTop: 6 } },
+              h("input", { className: "input", value: newRoute, placeholder: "Tambah jalur kabel baru, mis. Interlink JTN - DC", onChange: e => setNewRoute(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); addRoute(); } } }),
+              h(Button, { variant: "outline", size: "sm", onClick: addRoute }, "Tambah"))),
+          h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Pilihan disimpan terpisah untuk NIT dan NITA.")),
         field("Judul laporan", "title", true),
         field("Lokasi", "location", true),
         field("Kondisi BMH", "condition"),
         field("Catatan jalur (tampil di bawah tabel)", "notes", true),
         h("div", null,
-          h("label", { className: "label" }, "Tanda tangan di bawah tabel"),
+          h("label", { className: "label" }, "Penanda tangan: Dibuat oleh (nama kosong = otomatis akun ini), Mengetahui, Diperiksa"),
           h("div", { style: { display: "flex", flexDirection: "column", gap: 8 } },
             (cfg.signers || []).map((sg, i) => h("div", { key: i, style: { display: "grid", gridTemplateColumns: "90px 1fr 1fr", gap: 6 } },
               h("input", { className: "input", value: sg.role, placeholder: "Peran", onChange: e => updSigner(i, "role", e.target.value) }),
-              h("input", { className: "input", value: sg.name, placeholder: "Nama", onChange: e => updSigner(i, "name", e.target.value) }),
+              h("input", { className: "input", value: sg.name, placeholder: i === 0 ? "Otomatis: nama pembuat" : "Nama", onChange: e => updSigner(i, "name", e.target.value) }),
               h("input", { className: "input", value: sg.title, placeholder: "Jabatan / NIK", onChange: e => updSigner(i, "title", e.target.value) }))))),
-        field("Nama penanda tangan paraf (kolom PARAF)", "signer"),
+        field("Dibuat oleh (nama pembuat laporan, diisi otomatis dari akun)", "signer"),
         h("div", null,
-          h("label", { className: "label" }, "Gambar paraf / tanda tangan (opsional)"),
+          h("label", { className: "label" }, "Gambar paraf pembuat (opsional, tampil di kolom Dibuat oleh)"),
           h("div", { className: "flex", style: { gap: 10, alignItems: "center", flexWrap: "wrap" } },
             paraf && h("img", { src: paraf, alt: "Paraf", style: { height: 44, background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: 2 } }),
             h("label", { className: "btn btn-outline btn-sm", style: { cursor: "pointer" } }, paraf ? "Ganti gambar" : "Pilih gambar",
@@ -22713,7 +22643,6 @@ function RoleAccessCard() {
   const [showAddModal, setShowAddModal] = useState(false);
   const allUsers = useMemo(() => [...getUsers()].filter(userVisibleToAreaAdmin).sort((a, b) => a.name.localeCompare(b.name)), [store.users, store.settings]);
   const adminCount = getUsers().filter(u => u.role === ROLES.ADMIN && u.active !== false).length;
-  const isActiveU = u => u.active !== false;
   const [q, setQ] = useState("");
   const [roleF, setRoleF] = useState("all");
   const [statF, setStatF] = useState("all");
