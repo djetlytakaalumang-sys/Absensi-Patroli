@@ -3763,6 +3763,30 @@ async function updateKejadianStatus(id, status, extra = {}) {
   }
 }
 
+// Super Admin dan Leader Team boleh mengubah jalur OSP laporan kejadian (juga yang sudah selesai) supaya Laporan Kegiatan Tim ikut berubah.
+function canChangeKejadianRoute(user) {
+  return !!user && (user.role === ROLES.ADMIN || isTeamLeader(user));
+}
+async function updateKejadianRoute(id, routeKey, routeName) {
+  const idx = store.kejadian.findIndex(k => k.id === id);
+  if (idx === -1) throw new Error("Laporan tidak ditemukan.");
+  const previous = store.kejadian[idx];
+  if (!canChangeKejadianRoute(window.__activeUser)) throw new Error("Kamu tidak punya izin untuk mengubah jalur OSP.");
+  assertUserAreaOwned(previous.userId);
+  const u = window.__activeUser;
+  const patch = { routeKey: routeKey || null, routeName: routeName || null, routeEditedBy: (u && u.name) || null, routeEditedAt: new Date().toISOString() };
+  store.kejadian = store.kejadian.map(k => k.id === id ? { ...k, ...patch } : k);
+  _notifyStore();
+  try {
+    await withTimeout(db.collection(COL.KEJADIAN).doc(id).update(patch), 20000, "Gagal menyimpan jalur OSP ke server");
+    return true;
+  } catch (err) {
+    store.kejadian = store.kejadian.map(k => k.id === id ? previous : k);
+    _notifyStore();
+    throw err;
+  }
+}
+
 // Hapus permanen satu laporan kejadian (beserta foto & riwayat update, karena semuanya satu dokumen)
 async function deleteKejadian(id) {
   const kejToDelete = store.kejadian.find(k => k.id === id);
@@ -13018,6 +13042,15 @@ function teamReportFoCellText(short, list) {
   return n > 1 ? "UPDATE FO CUT hari ke-" + n + " di jalur " + short + " (lihat Keterangan)"
                : "TERJADI FO CUT di jalur " + short + " (lihat Keterangan)";
 }
+// Apakah laporan kejadian masih berjalan pada tanggal tertentu (sejak dibuat sampai hari selesai / hari ini)
+function teamReportActiveOn(k, date) {
+  const d0 = todayDateStrWITA(new Date(k.createdAt));
+  const today = todayDateStrWITA(getTrustedNow());
+  const done = k.status === KEJADIAN_STATUS.SELESAI;
+  let end = done ? todayDateStrWITA(new Date(k.finishedAt || k.updatedAt || k.createdAt)) : today;
+  if (end < d0) end = d0;
+  return d0 <= date && date <= end;
+}
 function teamReportDdMm(d) { const p = String(d).split("-"); return p[2] + "-" + p[1]; }
 // Kumpulkan data per tanggal untuk satu bulan: patroli/presensi (petugas), laporan kejadian (termasuk FO Cut), dan izin/cuti yang disetujui.
 function buildTeamReportDays(monthKey, areaId, extraDates = []) {
@@ -13041,8 +13074,8 @@ function buildTeamReportDays(monthKey, areaId, extraDates = []) {
   const addDay = ds => { const [y, m, dd] = ds.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd + 1)).toISOString().slice(0, 10); };
   getKejadianReports().filter(k => k.createdAt && inScope(k.userId)).forEach(k => {
     const d0 = todayDateStrWITA(new Date(k.createdAt));
-    if (teamReportIsFoCut(k)) {
-      // FO Cut yang belum selesai tampil di setiap tanggal sampai hari diselesaikan (atau sampai hari ini)
+    if (teamReportIsFoCut(k) || k.category === "Pekerjaan Pihak Ketiga") {
+      // FO Cut & Pekerjaan Pihak Ketiga yang belum selesai tampil di setiap tanggal sampai hari diselesaikan (atau sampai hari ini)
       const done = k.status === KEJADIAN_STATUS.SELESAI;
       let end = done ? todayDateStrWITA(new Date(k.finishedAt || k.updatedAt || k.createdAt)) : today;
       if (end < d0) end = d0;
@@ -13177,7 +13210,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     const manSeg = k => (man && man.segs && man.segs[k]) || null;
     // pekerjaan pihak ke-3: dari input harian (manual) dan/atau laporan kejadian
     TEAM_REPORT_SEGMENTS.forEach(seg => {
-      (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (k.title || String(k.note || "").split("\n")[0].slice(0, 60)) }));
+      (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (k.title || String(k.note || "").split("\n")[0].slice(0, 60)) + (k._hariKe > 1 ? " (hari ke-" + k._hariKe + ")" : "") }));
       const ms = manSeg(seg.key);
       if (ms && ms.ada) ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (String(ms.note || "").trim() || "ada pekerjaan (tanpa keterangan)") });
     });
@@ -13349,7 +13382,7 @@ function teamReportDayEntry(d, areaId, manualFor, cfg) {
   Object.values(grouped).forEach(l => ket.push({ t: "Izin/Cuti: " + l.name + (l.from !== l.to ? " (" + teamReportDdMm(l.from) + " s/d " + teamReportDdMm(l.to) + ")" : "") }));
   if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
   TEAM_REPORT_SEGMENTS.forEach(seg => {
-    (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + firstLine(k), bold: true }));
+    (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + firstLine(k) + (k._hariKe > 1 ? " (hari ke-" + k._hariKe + ")" : ""), bold: true }));
     const ms = manSeg(seg.key);
     if (ms && ms.ada) ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + (String(ms.note || "").trim() || "ada pekerjaan (tanpa keterangan)"), bold: true });
   });
@@ -13436,12 +13469,12 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   if (!days.length) throw new Error("Belum ada data patroli, presensi, laporan kejadian, atau izin/cuti pada bulan tersebut.");
   const monthLabel = new Date(monthKey + "-01T00:00:00").toLocaleDateString("id-ID", { month: "long", year: "numeric" }).toUpperCase();
   const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 14;
+  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 8; // margin kiri/kanan tipis supaya kolom bisa lebih lebar
   let FS = 7; const PAD = 1.5; // ukuran font dipilih otomatis (di bawah) supaya 5 tanggal muat dalam 1 halaman
   const segList = TEAM_REPORT_SEGMENTS.slice(); // jalur kabel sesuai pilihan di form
   const SIGNERS = teamReportSigners(cfg, user);
-  const segW = Math.max(18, Math.min(60, Math.floor((269 - 8 - 16 - 17 - 28 - 24 - 17) * 100 / Math.max(1, segList.length)) / 100)); // lebar kolom jalur mengisi sisa lebar halaman
-  const widths = [8, 16, 17, ...segList.map(() => segW), 28, 24, 17];
+  const segW = Math.max(18, Math.min(60, Math.floor(((PW - 2 * M) - 7 - 15 - 16 - 28 - 22 - 15) * 100 / Math.max(1, segList.length)) / 100)); // lebar kolom jalur mengisi sisa lebar halaman
+  const widths = [7, 15, 16, ...segList.map(() => segW), 28, 22, 15];
   const iKet = 3 + segList.length, iPet = iKet + 1, iParaf = iPet + 1; // kolom PARAF: paraf + nama pembuat laporan (Dibuat oleh)
   let parafUrl = null;
   // gambar paraf tidak dipakai lagi
@@ -13616,8 +13649,8 @@ function TeamDailyInputModal({ user, areaId: areaIdIn, onClose }) {
     return () => { alive = false; };
   }, [date, areaKey]);
   const att = useMemo(() => teamReportAttendance(date, areaId), [date, areaId, store.records, store.leaves, store.users, store.schedules]);
-  const kej = useMemo(() => getKejadianReports().filter(k => k.createdAt && todayDateStrWITA(new Date(k.createdAt)) === date && userInAreaData(k.userId, areaId || "all")), [date, areaId, store.kejadian]);
-  const autoThird = key => kej.filter(k => k.category === "Pekerjaan Pihak Ketiga" && teamReportSegmentOf(k) === key);
+  const kej = useMemo(() => getKejadianReports().filter(k => k.category === "Pekerjaan Pihak Ketiga" && k.createdAt && teamReportActiveOn(k, date) && userInAreaData(k.userId, areaId || "all")), [date, areaId, store.kejadian]);
+  const autoThird = key => kej.filter(k => teamReportSegmentOf(k) === key);
   const setSeg = (key, patch) => { setSegs(sv => ({ ...sv, [key]: { ...sv[key], ...patch } })); setSaved(false); };
   async function save() {
     setSaving(true); setError("");
@@ -20472,7 +20505,7 @@ function PanduanPage() {
         "Teks jalur Bifrost Fronthaul menyebut SEA-US juga (\"BIFROST FRONTHAUL dan SEA-US\").",
         "Tombol \"Isi Laporan Harian\" dipakai untuk mencatat per tanggal: ada / tidak ada pekerjaan pihak ke-3 di tiap jalur (beserta catatannya) dan kondisi BMH bila berbeda. Siapa yang masuk atau tidak ikut terlihat di sana. Kalau tidak diisi, laporan menulis \"tidak ditemukan pekerjaan pihak ketiga\" dan jalur dalam kondisi aman.",
         "Laporan kejadian yang jalurnya dipilih di form Lapor Kejadian otomatis masuk ke kolom jalur itu: FO Cut membuat teks jalur berubah menjadi \"TERJADI FO CUT\" (merah), dan kejadian lain tampil di Keterangan.",
-        "FO Cut yang belum diselesaikan tampil di setiap tanggal sejak dilaporkan sampai hari diselesaikan (atau sampai hari ini), dengan tulisan \"UPDATE FO CUT hari ke-2\", \"hari ke-3\", dan seterusnya (hari pertama tetap \"TERJADI FO CUT\"). Hari sebelum selesai berstatus \"Belum selesai\"; hari penyelesaian berstatus \"Selesai\".",
+        "FO Cut dan Pekerjaan Pihak Ketiga yang belum diselesaikan tampil di setiap tanggal sejak dilaporkan sampai hari diselesaikan (atau sampai hari ini), dengan tulisan \"UPDATE FO CUT hari ke-2\", \"hari ke-3\", dan seterusnya (hari pertama tetap \"TERJADI FO CUT\"). Hari sebelum selesai berstatus \"Belum selesai\"; hari penyelesaian berstatus \"Selesai\".",
         "Penanda tangan ada lima isian: baris atas \"Dibuat oleh\" (nama kosong = otomatis akun yang membuat laporan) dan \"Diperiksa\"; baris bawah \"Mengetahui\", \"Mengetahui\", dan \"Menyetujui\". Nama, jabatan/NIK, dan peran bisa diedit di form.",
         "PDF diatur otomatis agar sekitar 5 tanggal muat dalam satu halaman dan kolom jalur mengisi lebar halaman; ukuran huruf menyesuaikan isi."
       ]
@@ -20490,7 +20523,7 @@ function PanduanPage() {
       items: [
         "Buka menu Patroli, lalu tekan \"Lapor Kejadian\".",
         "Isi Judul singkat, pilih Kategori dan Prioritas (bawaannya Sedang), lalu tulis Kronologi: apa yang ditemukan dan kondisi awalnya. Judul dan Kronologi wajib diisi.",
-        "Pilih \"OSP / jalur yang terkait\" (opsional, tersedia untuk semua kategori) supaya kejadian masuk ke kolom jalur yang tepat di Laporan Kegiatan Tim: FO Cut dan Pekerjaan Pihak Ketiga akan tampil di jalur itu. Jalur yang dipilih juga muncul di detail laporan, PDF, dan Excel Laporan Kejadian. Kalau tidak dipilih, aplikasi menebak jalur dari judul dan kronologi.",
+        "Pilih \"OSP / jalur yang terkait\" (opsional, tersedia untuk semua kategori) supaya kejadian masuk ke kolom jalur yang tepat di Laporan Kegiatan Tim: FO Cut dan Pekerjaan Pihak Ketiga akan tampil di jalur itu. Jalur yang dipilih juga muncul di detail laporan, PDF, dan Excel Laporan Kejadian. Kalau tidak dipilih, aplikasi menebak jalur dari judul dan kronologi. Super Admin dan Leader Team bisa mengganti jalur ini kapan saja lewat Detail Laporan Kejadian (juga untuk laporan yang sudah selesai); Laporan Kegiatan Tim langsung mengikuti.",
         "Foto kejadian bersifat opsional dan diambil langsung dari kamera (tidak bisa dari galeri). Pilih \"Kamera Depan\" atau \"Kamera Belakang\" lewat dua tombol di bawah pratinjau. Kamera belakang tidak dicerminkan, jadi tulisan atau papan di lokasi terbaca benar.",
         "Centang \"Tandai sebagai Darurat\" kalau kejadiannya mendesak; admin akan mendapat notifikasi prioritas. Lokasi diambil otomatis dari GPS.",
         "Setelah terkirim, laporan langsung mendapat nomor tiket dan berstatus Baru."
@@ -23785,6 +23818,20 @@ function KejadianDetailModal({
 }) {
   const h = React.createElement;
   const [zoom, setZoom] = useState(false);
+  const [route, setRoute] = useState({ key: k.routeKey || "", name: k.routeName || "" });
+  const [routeBusy, setRouteBusy] = useState(false);
+  const [routeErr, setRouteErr] = useState("");
+  const canRoute = canChangeKejadianRoute(window.__activeUser);
+  const routeOpts = canRoute ? teamReportRouteOptionsForUser({ id: k.userId }) : [];
+  async function changeRoute(key) {
+    const opt = routeOpts.find(r => r.key === key);
+    const prev = route;
+    setRoute({ key, name: opt ? opt.name : "" });
+    setRouteBusy(true); setRouteErr("");
+    try { await updateKejadianRoute(k.id, key || null, opt ? opt.name : null); }
+    catch (err) { setRoute(prev); setRouteErr((err && err.message) || "Gagal menyimpan jalur. Coba lagi."); }
+    finally { setRouteBusy(false); }
+  }
   useEffect(() => { if (k && k.id) markKejadianSeen(k.id); }, [k && k.id]);
   const rows = kejadianTimeline(k).filter(r => r.time);
   const handledAt = k.handledAt || (rows.find(r => r.type === "proses") || {}).time;
@@ -23806,7 +23853,14 @@ function KejadianDetailModal({
         h(DetailRow, { label: "Pelapor" }, k.userName || "-"),
         h(DetailRow, { label: "Waktu lapor" }, detailDateTime(k.createdAt)),
         k.category && h(DetailRow, { label: "Kategori" }, k.category),
-        k.routeName && h(DetailRow, { label: "Jalur OSP" }, k.routeName),
+        canRoute ? h(DetailRow, { label: "Jalur OSP" },
+          h("select", { className: "input", value: route.key, disabled: routeBusy, onChange: e => changeRoute(e.target.value), style: { width: "100%" } },
+            h("option", { value: "" }, "Tanpa jalur (ditebak dari judul)"),
+            route.key && !routeOpts.some(r => r.key === route.key) ? h("option", { value: route.key }, route.name || route.key) : null,
+            routeOpts.map(r => h("option", { key: r.key, value: r.key }, r.name))),
+          routeBusy ? h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Menyimpan\u2026") : null,
+          routeErr ? h("p", { style: { fontSize: 11.5, color: "var(--red)", marginTop: 4 } }, routeErr) : h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Perubahan langsung masuk ke Laporan Kegiatan Tim.")) :
+          (route.name && h(DetailRow, { label: "Jalur OSP" }, route.name)),
         k.priority && KEJADIAN_PRIORITY_LABEL[k.priority] && h(DetailRow, { label: "Prioritas" }, KEJADIAN_PRIORITY_LABEL[k.priority]),
         handledAt && h(DetailRow, { label: "Mulai diproses" }, detailDateTime(handledAt) + (handledBy ? " · " + handledBy : "")),
         finishedAt && h(DetailRow, { label: "Diselesaikan" }, detailDateTime(finishedAt) + (finishedBy ? " · " + finishedBy : "")),
