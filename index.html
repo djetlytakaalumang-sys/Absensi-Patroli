@@ -14028,10 +14028,22 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
     if (parafIm) need = Math.max(need, 16);
     return need;
   });
-  // pilih font terbesar yang masih memuat 4 tanggal per halaman (tinggi baris maks. ~38 mm); kalau tidak bisa, pakai terkecil
-  // (batas dinaikkan dari 31,5 mm supaya huruf bisa lebih besar; ubah angka 38 bila ingin lebih besar/kecil lagi)
-  let hs = [];
-  for (const fs of [8, 7.5, 7, 6.5, 6, 5.5, 5, 4.5]) { FS = fs; hs = heightsAt(fs); if (Math.max(...hs) <= 38) break; }
+  // pilih font terbesar yang masih memuat 5 tanggal per halaman: tinggi area tabel dibagi 5 => tinggi baris maksimum
+  // (tinggi header tabel dihitung sesuai font); semua baris dibuat sama tinggi supaya halaman terisi rapi
+  const ROWS_PER_PAGE = 5, TOP_Y = 25, BOT_M = 10, SAFETY = 1.5;
+  let hs = [], ROW_H = 0;
+  for (const fs of [9, 8.5, 8, 7.5, 7.25, 7, 6.75, 6.5, 6.25, 6, 5.75, 5.5, 5.25, 5, 4.75, 4.5]) {
+    FS = fs;
+    const hfs = Math.min(7, fs + 1);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(hfs);
+    const hLines = Math.max(...["NO", "TANGGAL", "KONDISI BMH", ...segList.map(sg => sg.head), "KETERANGAN", "PETUGAS", "PARAF"].map((t, i) => doc.splitTextToSize(teamReportPdfSafe(t), widths[i] - 2 * PAD).length));
+    const headH = hLines * hfs * 0.3528 * 1.15 + 2 * PAD;
+    ROW_H = Math.floor((PH - TOP_Y - BOT_M - headH - SAFETY) / ROWS_PER_PAGE * 10) / 10;
+    hs = heightsAt(fs);
+    if (Math.max(...hs) <= ROW_H) break;
+  }
+  // samakan tinggi semua baris (mengisi halaman) bila muat 5 baris/halaman
+  if (Math.max(...hs) <= ROW_H) hs = hs.map(() => ROW_H);
   const meta = entries.map((x, i) => ({ ...x, h: hs[i] }));
   const HEAD = ["NO", "TANGGAL", "KONDISI BMH", ...segList.map(sg => sg.head), "KETERANGAN", "PETUGAS", "PARAF"];
   const body = meta.map((m, i) => {
