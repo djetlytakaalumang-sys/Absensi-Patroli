@@ -3767,6 +3767,46 @@ function sortKejadianReports(list, mode) {
     return newest(a, b);
   });
 }
+// ===== Filter Jalur OSP (dipakai halaman admin, Leader Team, dan karyawan) =====
+// Daftar jalur menyesuaikan fungsi pengguna: Super Admin = semua jalur (atau jalur area yang dipilih di chip area);
+// Admin Area / View Only = jalur dari area aksesnya; Leader Team & karyawan = jalur area sendiri (sama dengan form Lapor Kejadian).
+function kejadianRouteFilterOptions(user, areaFilter) {
+  let cfg = null, all = [];
+  try { cfg = teamReportCfgLoad(); all = teamReportAllRoutes(cfg); } catch (e) { return []; }
+  const byArea = ids => {
+    const keys = new Set();
+    ids.forEach(a => { try { teamReportSelectedKeys(cfg, a).forEach(x => keys.add(x)); } catch (e) {} });
+    return all.filter(r => keys.has(r.key));
+  };
+  if (!user) return all;
+  if (areaFilter && areaFilter !== "all") return byArea([areaFilter]);
+  if (user.role === ROLES.ADMIN) return all;
+  if (canAccessAdminPanel(user)) {
+    const sc = getDashboardAreaIds(user);
+    return sc === null ? all : (sc.length ? byArea(sc) : []);
+  }
+  return teamReportRouteOptionsForUser(user);
+}
+function kejadianMatchesRoute(k, r) {
+  const norm = x => String(x == null ? "" : x).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  // nama umum tanpa nomor (mis. "IGG") dianggap masuk semua jalur yang diawali nama itu (IGG Line 1 & Line 2), sama seperti di PDF
+  return kejadianRouteKeys(k).includes(r.key) || kejadianRouteNameList(k).some(n => { const a = norm(n), b = norm(r.name); return !!a && (a === b || b.startsWith(a + " ")); });
+}
+function KejadianRouteSelect({ options, value, onChange }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const fn = () => setTick(t => t + 1);
+    window.addEventListener("nit-team-routes-updated", fn);
+    return () => window.removeEventListener("nit-team-routes-updated", fn);
+  }, []);
+  if (!options || !options.length) return null;
+  const cur = options.some(r => r.key === value) ? value : "all";
+  return React.createElement("label", { className: "flex", style: { alignItems: "center", gap: 6, fontSize: 12, color: "var(--t-faint)" } },
+    "Jalur OSP",
+    React.createElement("select", { className: "input", value: cur, onChange: e => onChange(e.target.value), style: { width: "auto", maxWidth: 220, padding: "6px 10px", fontSize: 12 } },
+      React.createElement("option", { value: "all" }, "Semua Jalur"),
+      options.map(r => React.createElement("option", { key: r.key, value: r.key }, r.name))));
+}
 function KejadianSortSelect({ value, onChange }) {
   return React.createElement("label", { className: "flex", style: { alignItems: "center", gap: 6, fontSize: 12, color: "var(--t-faint)" } }, "Urutkan",
     React.createElement("select", { className: "input", value, onChange: e => onChange(e.target.value), style: { width: "auto", padding: "6px 10px", fontSize: 12 } },
@@ -3777,6 +3817,8 @@ function KejadianSortSelect({ value, onChange }) {
 function isKejadianVisibleToActiveUser(k) {
   const u = window.__activeUser;
   if (!u || u.role === ROLES.ADMIN) return true;
+  // Leader Team: hanya laporan miliknya sendiri + laporan anggota di area (utama) yang sama
+  if (isTeamLeader(u)) return k.userId === u.id || getAreaIdOfUser(k.userId) === getAreaIdOfUser(u.id);
   const scope = getScopeAreaIds(u);
   return !scope || scope.includes(getAreaIdOfUser(k.userId));
 }
@@ -17375,17 +17417,24 @@ function PatrolPage({
   }, [store.checkpoints, store.settings, user.id]);
   const activePatrol = useMemo(() => getActivePatrolForUser(user.id), [user.id, store.patrols]);
   const [kejadianSort, setKejadianSort] = useState("status");
+  const [myRouteF, setMyRouteF] = useState("all");
+  const [teamRouteF, setTeamRouteF] = useState("all");
+  const dashRouteOpts = kejadianRouteFilterOptions(user, null); // jalur area pengguna ini (sama dengan form Lapor Kejadian)
+  const myRouteSel = dashRouteOpts.find(r => r.key === myRouteF) || null;
+  const teamRouteSel = dashRouteOpts.find(r => r.key === teamRouteF) || null;
+  const myAllCount = getKejadianReportsByUser(user.id).length;
   const myReports = useMemo(() => {
-    const mine = getKejadianReportsByUser(user.id);
+    const mine = getKejadianReportsByUser(user.id).filter(k => !myRouteSel || kejadianMatchesRoute(k, myRouteSel));
     return sortKejadianReports([...mine.filter(k => k.status !== KEJADIAN_STATUS.SELESAI), ...mine.filter(k => k.status === KEJADIAN_STATUS.SELESAI).slice(0, 5)], kejadianSort);
-  }, [user.id, store.kejadian, kejadianSort]);
+  }, [user.id, store.kejadian, kejadianSort, myRouteF, dashRouteOpts.length]);
   // Leader Team: laporan anggota lain (yang belum selesai + 5 terbaru yang sudah selesai)
   const isLeader = isTeamLeader(user);
   const teamReports = useMemo(() => {
     if (!isLeader) return [];
-    const others = getKejadianReports().filter(k => k.userId !== user.id);
+    const others = getKejadianReports().filter(k => k.userId !== user.id && (!teamRouteSel || kejadianMatchesRoute(k, teamRouteSel)));
     return sortKejadianReports([...others.filter(k => k.status !== KEJADIAN_STATUS.SELESAI), ...others.filter(k => k.status === KEJADIAN_STATUS.SELESAI).slice(0, 5)], kejadianSort);
-  }, [isLeader, user.id, store.kejadian, kejadianSort]);
+  }, [isLeader, user.id, store.kejadian, kejadianSort, teamRouteF, dashRouteOpts.length]);
+  const teamAllCount = isLeader ? getKejadianReports().filter(k => k.userId !== user.id).length : 0;
   const [starting, setStarting] = useState(false);
   const [ending, setEnding] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -17952,7 +18001,7 @@ function PatrolPage({
         color: "var(--green)"
       }
     }, "Dikunjungi ", formatClock(new Date(v.time)))));
-  }))))), myReports.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }))))), myAllCount > 0 && /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 20,
@@ -17965,13 +18014,13 @@ function PatrolPage({
       color: "var(--navy-900)",
       marginBottom: 12
     }
-  }, "Laporan Kejadian Saya"), /*#__PURE__*/React.createElement("div", {
+  }, "Laporan Kejadian Saya"), dashRouteOpts.length > 1 && /*#__PURE__*/React.createElement("div", { style: { marginBottom: 8 } }, /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: dashRouteOpts, value: myRouteF, onChange: setMyRouteF })), myReports.length === 0 && /*#__PURE__*/React.createElement("p", { style: { fontSize: 13, color: "var(--t-faint)", marginBottom: 8 } }, "Tidak ada laporan pada jalur ini."), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       flexDirection: "column",
       gap: 8
     }
-  }, myReports.map(k => /*#__PURE__*/React.createElement(MyKejadianItem, { key: k.id, k: k, user: user })))), isLeader && teamReports.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, myReports.map(k => /*#__PURE__*/React.createElement(MyKejadianItem, { key: k.id, k: k, user: user })))), isLeader && teamAllCount > 0 && /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 20,
@@ -17988,10 +18037,10 @@ function PatrolPage({
     style: {
       marginBottom: 8
     }
-  }, /*#__PURE__*/React.createElement(KejadianSortSelect, {
+  }, /*#__PURE__*/React.createElement("div", { className: "flex", style: { gap: 12, flexWrap: "wrap", alignItems: "center" } }, /*#__PURE__*/React.createElement(KejadianSortSelect, {
     value: kejadianSort,
     onChange: setKejadianSort
-  })), /*#__PURE__*/React.createElement("p", {
+  }), dashRouteOpts.length > 1 && /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: dashRouteOpts, value: teamRouteF, onChange: setTeamRouteF }))), teamReports.length === 0 && /*#__PURE__*/React.createElement("p", { style: { fontSize: 13, color: "var(--t-faint)", marginBottom: 8 } }, "Tidak ada laporan pada jalur ini."), /*#__PURE__*/React.createElement("p", {
     style: {
       fontSize: 12,
       color: "var(--t-faint)",
@@ -18705,7 +18754,7 @@ function MyKejadianItem({ k, user }) {
     }
   }
   function begin(kind) { setOpen(kind); setNote(""); setPhoto(null); setNext(true); setError(""); }
-  const canAct = (k.userId === user.id || isTeamLeader(user)) && k.status !== KEJADIAN_STATUS.SELESAI;
+  const canAct = (k.userId === user.id || (isTeamLeader(user) && getAreaIdOfUser(k.userId) === getAreaIdOfUser(user.id))) && k.status !== KEJADIAN_STATUS.SELESAI;
   const placeholder = open === "update" ? "Perkembangan terbaru, mis. penggalian selesai, menunggu material" : open === "selesai" ? "Catatan penyelesaian (opsional)" : "Catatan proses (opsional), mis. sudah dikoordinasikan dengan PIC";
   return h("div", { style: { padding: "10px 12px", borderRadius: 10, background: "var(--slate-mist)" } },
     h("div", { className: "flex", style: { alignItems: "center", gap: 12 } },
@@ -18787,14 +18836,17 @@ function KejadianPage() {
   }
   const detailK = detailId ? all.find(x => x.id === detailId) || null : null;
   const baruCount = all.filter(k => k.status === KEJADIAN_STATUS.BARU).length;
-  // daftar jalur OSP yang ada di laporan (untuk filter), lengkap dengan jumlah laporannya
-  const routeOptions = (() => {
-    const m = new Map(); let none = 0;
-    all.forEach(k => { const ns = kejadianRouteNameList(k); if (!ns.length) none++; ns.forEach(n => m.set(n, (m.get(n) || 0) + 1)); });
-    return { list: [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "id", { numeric: true })), none };
-  })();
+  const [, setRouteCfgTick] = useState(0);
+  useEffect(() => {
+    const fn = () => setRouteCfgTick(t => t + 1);
+    window.addEventListener("nit-team-routes-updated", fn);
+    return () => window.removeEventListener("nit-team-routes-updated", fn);
+  }, []);
+  const routeOptions = kejadianRouteFilterOptions(user, areaFilter); // sesuai fungsi pengguna (lihat kejadianRouteFilterOptions)
+  const routeSel = routeOptions.find(r => r.key === routeFilter) || null;
+  const matchRoute = kejadianMatchesRoute;
   const byType = typeFilter === "darurat" ? all.filter(k => k.darurat) : typeFilter === "biasa" ? all.filter(k => !k.darurat) : all;
-  const filtered = routeFilter === "all" ? byType : routeFilter === "__none" ? byType.filter(k => !kejadianRouteNameList(k).length) : byType.filter(k => kejadianRouteNameList(k).includes(routeFilter));
+  const filtered = routeSel ? byType.filter(k => matchRoute(k, routeSel)) : byType;
   const aktif = sortKejadianReports(filtered.filter(k => k.status === KEJADIAN_STATUS.BARU || k.status === KEJADIAN_STATUS.DITANGANI), sortMode);
   const selesai = sortKejadianReports(filtered.filter(k => k.status === KEJADIAN_STATUS.SELESAI), sortMode);
   const list = tab === "aktif" ? aktif : tab === "selesai" ? selesai : sortKejadianReports(filtered, sortMode);
@@ -18963,15 +19015,7 @@ function KejadianPage() {
       padding: "6px 10px",
       fontSize: 12
     }
-  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement("label", {
-    className: "flex",
-    style: { alignItems: "center", gap: 6, fontSize: 12, color: "var(--t-faint)" }
-  }, "Jalur OSP", /*#__PURE__*/React.createElement("select", {
-    className: "input",
-    value: routeFilter,
-    onChange: e => setRouteFilter(e.target.value),
-    style: { width: "auto", maxWidth: 220, padding: "6px 10px", fontSize: 12 }
-  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Jalur"), routeOptions.list.map(([n, c]) => /*#__PURE__*/React.createElement("option", { key: n, value: n }, n + " (" + c + ")")), routeOptions.none ? /*#__PURE__*/React.createElement("option", { value: "__none" }, "Tanpa jalur (" + routeOptions.none + ")") : null))), list.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: routeOptions, value: routeFilter, onChange: setRouteFilter })), list.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 40,
