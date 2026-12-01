@@ -3959,6 +3959,11 @@ function areaHasNightShift(areaId) {
   const j = a && a.jam;
   return j && typeof j.nightShiftEnabled === "boolean" ? j.nightShiftEnabled : g.nightShiftEnabled !== false;
 }
+// Kolom/kartu "Piket Malam" di rekap & laporan hanya ditampilkan kalau area memakainya,
+// atau (supaya data lama tidak hilang dari tampilan) kalau masih ada data Piket Malam. count = jumlah data Piket Malam.
+function showNightColumn(areaFilter, count) {
+  return anyAreaHasNightShift(areaFilter) || (count || 0) > 0;
+}
 function anyAreaHasNightShift(areaFilter) {
   if (areaFilter && areaFilter !== "all") return areaHasNightShift(areaFilter);
   const areas = getAreas();
@@ -4817,7 +4822,7 @@ function getEffectiveRecordsForUserMonth(userId, userName, monthKey) {
   const user = getUserById(userId);
   const joinDate = user && user.joinDate ? user.joinDate : null;
   const synthetic = [];
-  // Data presensi live hanya dimuat sejak LIVE_RECORD_DAYS hari terakhir (HP: 7 hari). Tanggal yang
+  // Data presensi live hanya dimuat sejak LIVE_RECORD_DAYS hari terakhir (HP: 7 hari, desktop: 90 hari). Tanggal yang
   // lebih lama dari itu dan bulannya belum diunduh (oldRecordsCache) BELUM DIKETAHUI statusnya,
   // jadi jangan ditebak "Alpa" — nanti salah menandai orang yang sebenarnya sudah presensi.
   const liveFromStr = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
@@ -6144,10 +6149,11 @@ function exportPenilaianToPDF(rows, monthKey) {
   const topRows = rows.filter(r => r.rank === 1 && r.total != null).slice(0, 3);
   const agg = { hadir: 0, terlambat: 0, pikMalam: 0, alpha: 0, izin: 0 };
   rows.forEach(r => { if (!r.breakdown) return; Object.keys(agg).forEach(k => { agg[k] += r.breakdown[k] || 0; }); });
+  const nightOn = rows.some(r => userHasNightShift(r.userId)) || agg.pikMalam > 0; // Piket Malam disembunyikan kalau tidak ada karyawan yang memakainya
   const dist = [
     { name: "Hadir", value: agg.hadir, c: C.teal },
     { name: "Terlambat", value: agg.terlambat, c: C.yellow },
-    { name: "Piket Malam", value: agg.pikMalam, c: C.tealMid },
+    ...(nightOn ? [{ name: "Piket Malam", value: agg.pikMalam, c: C.tealMid }] : []),
     { name: "Alpa", value: agg.alpha, c: C.coral },
     { name: "Izin", value: agg.izin, c: C.slate }
   ];
@@ -6307,23 +6313,23 @@ function exportPenilaianToPDF(rows, monthKey) {
   const body = rows.map(r => {
     const b = r.breakdown || {};
     const g = scoreGrade(r.total);
-    return [medalNo(r.rank), r.userName, b.hadir ?? "-", b.terlambat ?? "-", b.pikMalam ?? "-", b.alpha ?? "-", b.izin ?? "-", r.attendance == null ? "-" : r.attendance + "%", r.patrol == null ? "-" : r.patrol + "%", r.total == null ? "-" : r.total + " · " + g.label];
+    return [medalNo(r.rank), r.userName, b.hadir ?? "-", b.terlambat ?? "-", ...(nightOn ? [b.pikMalam ?? "-"] : []), b.alpha ?? "-", b.izin ?? "-", r.attendance == null ? "-" : r.attendance + "%", r.patrol == null ? "-" : r.patrol + "%", r.total == null ? "-" : r.total + " · " + g.label];
   });
   function medalNo(rank) { return String(rank).padStart(2, "0"); }
   doc.autoTable({
     startY: ty2 + 7,
-    head: [["No", "Karyawan", "Hadir", "Terlambat", "Piket Malam", "Alpa", "Izin", "Kehadiran", "Patroli", "Skor"]],
+    head: [["No", "Karyawan", "Hadir", "Terlambat", ...(nightOn ? ["Piket Malam"] : []), "Alpa", "Izin", "Kehadiran", "Patroli", "Skor"]],
     body,
     theme: "plain",
     margin: { left: M, right: M, bottom: 16 },
     styles: { font: "helvetica", fontSize: 8, cellPadding: { top: 2.8, bottom: 2.8, left: 2.5, right: 2.5 }, textColor: C.navy, valign: "middle", lineWidth: 0 },
     headStyles: { fontStyle: "bold", textColor: C.navy, fillColor: false },
     alternateRowStyles: { fillColor: C.mist },
-    columnStyles: { 0: { cellWidth: 11 }, 1: { cellWidth: "auto", fontStyle: "bold" }, 2: { halign: "center" }, 3: { halign: "center" }, 4: { halign: "center" }, 5: { halign: "center" }, 6: { halign: "center" }, 7: { halign: "center" }, 8: { halign: "center" }, 9: { halign: "right", fontStyle: "bold" } },
+    columnStyles: (() => { const cs = { 0: { cellWidth: 11 }, 1: { cellWidth: "auto", fontStyle: "bold" } }; const last = nightOn ? 9 : 8; for (let i = 2; i < last; i++) cs[i] = { halign: "center" }; cs[last] = { halign: "right", fontStyle: "bold" }; return cs; })(),
     didParseCell: data => {
       if (data.section !== "body") return;
       const r = rows[data.row.index];
-      if (data.column.index === 9 && r) data.cell.styles.textColor = gradeRGB(scoreGrade(r.total));
+      if (data.column.index === (nightOn ? 9 : 8) && r) data.cell.styles.textColor = gradeRGB(scoreGrade(r.total));
     }
   });
 
@@ -6442,7 +6448,7 @@ function drawRekapSlip(doc, user, monthKey, records) {
   y2 += 18;
 
   // ── Stat cards ────────────────────────────────────────────────────────────
-  const boxW = (pw - 28 - 15) / 6;
+  let boxW = (pw - 28 - 15) / 6;
   const statDefs = [{
     label: "Hadir",
     value: stats.hadir,
@@ -6474,7 +6480,10 @@ function drawRekapSlip(doc, user, monthKey, records) {
     color: [37, 99, 235],
     bg: [219, 234, 254]
   }];
-  statDefs.forEach((s, i) => {
+  // kartu "Piket Mlm" disembunyikan untuk karyawan yang areanya tidak memakai Piket Malam; kotak melebar mengisi baris
+  const statShown = statDefs.filter(sd => sd.label !== "Piket Mlm" || userHasNightShift(user.id) || stats.pikMalam > 0);
+  boxW = (pw - 28 - 3 * (statShown.length - 1)) / statShown.length;
+  statShown.forEach((s, i) => {
     const x = 14 + i * (boxW + 3);
     doc.setFillColor(...s.bg);
     doc.roundedRect(x, y2, boxW, 18, 2, 2, "F");
@@ -7765,7 +7774,7 @@ const I18N_EXTRA = {
 "Mengikuti jam server": "Follows server time",
 "Jam server memakai Piket Malam": "Server time uses Night Duty",
 "Area ini memakai Piket Malam": "This area uses Night Duty",
-"Piket Malam tidak dipakai. Presensi malam dihitung sebagai Hadir/Terlambat biasa, dan pilihan Piket Malam disembunyikan dari Jadwal Kerja.": "Night Duty is not used. Night check-ins count as normal Present/Late, and the Night Duty option is hidden from the work schedule.",
+"Piket Malam tidak dipakai. Presensi malam dihitung sebagai Hadir/Terlambat biasa, pilihan Piket Malam disembunyikan dari Jadwal Kerja, dan kolom Piket Malam disembunyikan dari rekap dan laporan.": "Night Duty is not used. Night check-ins count as normal Present/Late, the Night Duty option is hidden from the work schedule, and the Night Duty column is hidden from recaps and reports.",
 "Tidak ada": "None",
 "Jam khusus area": "Area-specific hours",
 "KARYAWAN": "EMPLOYEE",
@@ -11420,7 +11429,7 @@ function EmployeeDashboard({
       fontSize: 12,
       color: "var(--t-faint)"
     }
-  }, "hari")), /*#__PURE__*/React.createElement("div", {
+  }, "hari")), (userHasNightShift(user.id) || stats.pikMalam > 0) && /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 16
@@ -13654,10 +13663,12 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   const FONT2 = { name: "Arial", size: 9 };
   const recap = buildTeamReportRecap(monthKey, areaId);
   const ws2 = wb.addWorksheet("Rekap Kehadiran Tim");
-  ws2.columns = [{ width: 5 }, { width: 28 }, { width: 11 }, { width: 11 }, { width: 13 }, { width: 14 }, { width: 9 }, { width: 16 }, { width: 11 }];
+  const showPiket = showNightColumn(areaId, recap.reduce((a, x) => a + (x.piket || 0), 0)); // kolom Piket Malam disembunyikan untuk area tanpa Piket Malam
+  const dropP = arr => showPiket ? arr : arr.filter((_, i) => i !== 4);
+  ws2.columns = dropP([{ width: 5 }, { width: 28 }, { width: 11 }, { width: 11 }, { width: 13 }, { width: 14 }, { width: 9 }, { width: 16 }, { width: 11 }]);
   ws2.getCell(1, 1).value = "REKAP KEHADIRAN & KEJADIAN TIM — " + monthLabel;
   ws2.getCell(1, 1).font = { ...FONT2, bold: true, size: 10 };
-  ["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"].forEach((t, i) => {
+  dropP(["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"]).forEach((t, i) => {
     const c = ws2.getCell(3, i + 1);
     c.value = t;
     c.font = { ...FONT2, bold: true };
@@ -13666,7 +13677,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     c.border = border;
   });
   recap.forEach((x, i) => {
-    [i + 1, x.name, x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut].forEach((v, ci) => {
+    dropP([i + 1, x.name, x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut]).forEach((v, ci) => {
       const c = ws2.getCell(4 + i, ci + 1);
       c.value = v;
       c.font = FONT2;
@@ -13940,13 +13951,15 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   mark("rekap kehadiran");
   // ---- halaman rekap kehadiran tim ----
   const recap = buildTeamReportRecap(monthKey, areaId);
+  const showPiket = showNightColumn(areaId, recap.reduce((a, x) => a + (x.piket || 0), 0)); // kolom Piket Malam disembunyikan untuk area tanpa Piket Malam
+  const dropP = arr => showPiket ? arr : arr.filter((_, i) => i !== 4);
   doc.addPage();
   doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(15, 27, 51);
   doc.text(teamReportPdfSafe("Rekap Kehadiran & Kejadian Tim - " + monthLabel), M, 15);
   doc.setTextColor(0, 0, 0);
   doc.autoTable({
-    head: [["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"]],
-    body: recap.map((x, i) => [i + 1, teamReportPdfSafe(x.name), x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut]),
+    head: [dropP(["NO", "NAMA", "HADIR", "TERLAMBAT", "PIKET MALAM", "IZIN/CUTI (HARI)", "ALPA", "LAPORAN KEJADIAN", "FO CUT"])],
+    body: recap.map((x, i) => dropP([i + 1, teamReportPdfSafe(x.name), x.hadir, x.terlambat, x.piket, x.izin, x.alpa, x.kejadian, x.foCut])),
     startY: 22,
     margin: { left: M, right: M, bottom: 26 },
     theme: "grid",
@@ -14630,7 +14643,7 @@ function RekapPDFModal({
   }, selectedUser.position, selectedUser.role !== ROLES.EMPLOYEE ? " \u00b7 " + selectedUser.department : ""))) , /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
-      gridTemplateColumns: "repeat(5,1fr)",
+      gridTemplateColumns: "repeat(" + (userHasNightShift(selectedUser.id) || stats.pikMalam > 0 ? 5 : 4) + ",1fr)",
       gap: 6
     }
   }, [{
@@ -14653,7 +14666,7 @@ function RekapPDFModal({
     label: "Izin",
     value: stats.izin,
     status: STATUS.IZIN
-  }].map(s => /*#__PURE__*/React.createElement("div", {
+  }].filter(s => s.label !== "Piket Mlm" || userHasNightShift(selectedUser.id) || stats.pikMalam > 0).map(s => /*#__PURE__*/React.createElement("div", {
     key: s.label,
     style: {
       textAlign: "center",
@@ -15240,13 +15253,22 @@ function AdminDashboard({
   const inDashArea = uid => (dashScope === null || dashScope.includes(getAreaIdOfUser(uid))) && (areaFilter === "all" || getAreaIdOfUser(uid) === areaFilter);
   const users = useMemo(() => getActiveScopedEmployees().filter(u => inDashArea(u.id)), [store.users, store.settings, areaFilter]);
   const mk = currentMonthKey();
+  // Bulan sebelumnya ikut dipindai supaya hari Alpa di akhir bulan lalu tetap tampil di Aktivitas Terkini
+  // (sebelumnya hanya bulan berjalan, jadi di awal bulan baru Alpa bulan lalu tidak terbaca).
+  const mkPrev = (() => {
+    const [y, m] = mk.split("-").map(Number);
+    const d = new Date(y, m - 2, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  })();
   const allRecords = useMemo(() => {
     const real = getRecords().filter(r => inDashArea(r.userId)).map(withEffectiveStatus);
     const realKeys = new Set(real.map(r => `${r.userId}__${r.date}`));
     const synthetic = [];
     users.forEach(u => {
-      getEffectiveRecordsForUserMonth(u.id, u.name, mk).forEach(r => {
-        if (r.synthetic && !realKeys.has(`${r.userId}__${r.date}`)) synthetic.push(r);
+      [mk, mkPrev].forEach(k => {
+        getEffectiveRecordsForUserMonth(u.id, u.name, k).forEach(r => {
+          if (r.synthetic && !realKeys.has(`${r.userId}__${r.date}`)) synthetic.push(r);
+        });
       });
     });
     // Urutan: tanggal terbaru dulu; di tanggal yang sama, yang absen masuk PALING AWAL tampil paling atas.
@@ -15260,7 +15282,7 @@ function AdminDashboard({
       if (kb) return 1;
       return 0;
     });
-  }, [users, mk, store.schedules, store.leaves]);
+  }, [users, mk, mkPrev, store.schedules, store.leaves]);
   const filtered = useMemo(() => allRecords.filter(r => {
     if (dateFilter && r.date !== dateFilter) return false;
     if (nameFilter && !r.userName.toLowerCase().includes(nameFilter.toLowerCase())) return false;
@@ -15376,7 +15398,7 @@ function AdminDashboard({
     delta: null,
     colorVar: "var(--amber)",
     softVar: "var(--amber-soft)"
-  }), /*#__PURE__*/React.createElement(DashStatBox, {
+  }), (anyAreaHasNightShift(areaFilter) || pikMalamToday > 0) && /*#__PURE__*/React.createElement(DashStatBox, {
     icon: "moon",
     label: "Piket Malam Hari Ini",
     value: pikMalamToday,
@@ -17876,7 +17898,7 @@ function EmployeesPage() {
       h("div", { className: "flex", style: { gap: 6, flexWrap: "wrap", marginTop: 14 } },
         statChip("Hadir", hadir, "var(--green)"),
         statChip("Terlambat", terlambat, "var(--amber)"),
-        statChip("Piket Malam", pikMalam, "var(--indigo)"),
+        (userHasNightShift(emp.id) || pikMalam > 0) && statChip("Piket Malam", pikMalam, "var(--indigo)"),
         statChip("Alpa", alpha, "var(--red)")),
       // Baris bawah: jadwal hari ini di kiri, tombol di kanan
       h("div", { className: "flex", style: { alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 16 } },
@@ -19333,11 +19355,7 @@ function PenilaianPage({
       name: "Terlambat",
       value: b.terlambat,
       fill: "#D97706"
-    }, {
-      name: "Piket Malam",
-      value: b.pikMalam,
-      fill: "#4338CA"
-    }, {
+    }, ...((userHasNightShift(user.id) || b.pikMalam > 0) ? [{ name: "Piket Malam", value: b.pikMalam, fill: "#4338CA" }] : []), {
       name: "Alpa",
       value: b.alpha,
       fill: "#DC2626"
@@ -19651,10 +19669,11 @@ function PenilaianAdminPage() {
   const top = rows.find(r => r.total != null) || null;
   const agg = { hadir: 0, terlambat: 0, pikMalam: 0, alpha: 0, izin: 0 };
   rows.forEach(r => { if (!r.breakdown) return; Object.keys(agg).forEach(k => { agg[k] += r.breakdown[k] || 0; }); });
+  const nightOn = showNightColumn(areaFilter, agg.pikMalam); // kolom Piket Malam hanya untuk area yang memakainya
   const PIE = [
     { name: "Hadir", value: agg.hadir, fill: "#0b6b62" },
     { name: "Terlambat", value: agg.terlambat, fill: "#f5b800" },
-    { name: "Piket Malam", value: agg.pikMalam, fill: "#2fb3a3" },
+    ...(nightOn ? [{ name: "Piket Malam", value: agg.pikMalam, fill: "#2fb3a3" }] : []),
     { name: "Alpa", value: agg.alpha, fill: "#f28b82" },
     { name: "Izin", value: agg.izin, fill: "#9db0bd" }
   ];
@@ -19767,7 +19786,7 @@ function PenilaianAdminPage() {
           shown.length === 0 ? h("p", { style: { color: "var(--t-faint)", fontSize: 14, textAlign: "center", padding: "24px 0" } }, "Tidak ada data karyawan.") :
           h("div", { className: "ot-wrap" },
             h("table", { className: "ot-tbl", style: { minWidth: 900 } },
-              h("thead", null, h("tr", null, ["No", "Karyawan", "Hadir", "Terlambat", "Piket Malam", "Alpa", "Izin", "Kehadiran", "Patroli", "Skor Total"].map(c => h("th", { key: c }, c)))),
+              h("thead", null, h("tr", null, ["No", "Karyawan", "Hadir", "Terlambat", "Piket Malam", "Alpa", "Izin", "Kehadiran", "Patroli", "Skor Total"].filter(c => c !== "Piket Malam" || nightOn).map(c => h("th", { key: c }, c)))),
               h("tbody", null, shown.map(r => {
                 const b = r.breakdown || {};
                 const grade = scoreGrade(r.total);
@@ -19775,7 +19794,7 @@ function PenilaianAdminPage() {
                 return h("tr", { key: r.userId },
                   h("td", { style: { whiteSpace: "nowrap", fontWeight: 600 } }, medal ? medal.icon : String(r.rank).padStart(2, "0")),
                   h("td", null, h("div", { className: "flex", style: { alignItems: "center", gap: 10 } }, h(Avatar, { name: r.userName, color: r.avatarColor, size: 30 }), h("div", { style: { minWidth: 0 } }, h("div", { style: { fontWeight: 600 } }, r.userName), h(AreaTag, { userId: r.userId })))),
-                  h("td", null, b.hadir ?? "-"), h("td", null, b.terlambat ?? "-"), h("td", null, b.pikMalam ?? "-"), h("td", null, b.alpha ?? "-"), h("td", null, b.izin ?? "-"),
+                  h("td", null, b.hadir ?? "-"), h("td", null, b.terlambat ?? "-"), nightOn && h("td", null, b.pikMalam ?? "-"), h("td", null, b.alpha ?? "-"), h("td", null, b.izin ?? "-"),
                   h("td", { style: { minWidth: 110 } }, pnMiniBar(r.attendance)),
                   h("td", { style: { minWidth: 110 } }, pnMiniBar(r.patrol)),
                   h("td", { style: { whiteSpace: "nowrap" } }, h("div", { className: "flex", style: { alignItems: "center", gap: 8 } }, h("span", { className: "pn-score-pill", style: { color: grade.colorVar, fontSize: 17 } }, r.total ?? "-"), h("span", { className: "pn-grade", style: { color: grade.colorVar, borderColor: grade.colorVar } }, grade.label))));
@@ -22329,7 +22348,7 @@ function SettingsPage({
       marginBottom: 4,
       fontWeight: 600
     }
-  }, "Presensi Piket Malam"), /*#__PURE__*/React.createElement("label", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: "var(--navy-900)", marginBottom: 10, cursor: "pointer" } }, /*#__PURE__*/React.createElement("input", { type: "checkbox", checked: jamDraft.nightShiftEnabled !== false, onChange: e => setJamDraft(d => ({ ...d, nightShiftEnabled: e.target.checked })) }), jamAreaId === "default" ? "Jam server memakai Piket Malam" : "Area ini memakai Piket Malam"), jamDraft.nightShiftEnabled === false && /*#__PURE__*/React.createElement("p", { style: { fontSize: 12.5, color: "var(--t-muted)", marginBottom: 16 } }, "Piket Malam tidak dipakai. Presensi malam dihitung sebagai Hadir/Terlambat biasa, dan pilihan Piket Malam disembunyikan dari Jadwal Kerja."), jamDraft.nightShiftEnabled !== false && /*#__PURE__*/React.createElement("p", {
+  }, "Presensi Piket Malam"), /*#__PURE__*/React.createElement("label", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: "var(--navy-900)", marginBottom: 10, cursor: "pointer" } }, /*#__PURE__*/React.createElement("input", { type: "checkbox", checked: jamDraft.nightShiftEnabled !== false, onChange: e => setJamDraft(d => ({ ...d, nightShiftEnabled: e.target.checked })) }), jamAreaId === "default" ? "Jam server memakai Piket Malam" : "Area ini memakai Piket Malam"), jamDraft.nightShiftEnabled === false && /*#__PURE__*/React.createElement("p", { style: { fontSize: 12.5, color: "var(--t-muted)", marginBottom: 16 } }, "Piket Malam tidak dipakai. Presensi malam dihitung sebagai Hadir/Terlambat biasa, pilihan Piket Malam disembunyikan dari Jadwal Kerja, dan kolom Piket Malam disembunyikan dari rekap dan laporan."), jamDraft.nightShiftEnabled !== false && /*#__PURE__*/React.createElement("p", {
     style: {
       fontSize: 13,
       color: "var(--navy-700)",
