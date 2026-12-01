@@ -3664,7 +3664,7 @@ function useKejadianSeenTick() {
   return t;
 }
 // ===== Format tiket Laporan Kejadian =====
-const KEJADIAN_CATEGORIES = ["Gangguan OSP", "Gangguan Perangkat", "Kabel Laut", "Pekerjaan Pihak Ketiga", "Lainnya"];
+const KEJADIAN_CATEGORIES = ["FO Cut", "Gangguan Perangkat", "Kabel Laut", "Pekerjaan Pihak Ketiga", "Lainnya"];
 const KEJADIAN_PRIORITY_LABEL = { rendah: "Rendah", sedang: "Sedang", tinggi: "Tinggi" };
 const KEJADIAN_PRIORITY_STYLE = {
   rendah: { background: "var(--green-soft)", color: "var(--green)" },
@@ -3675,7 +3675,8 @@ const KEJADIAN_PRIORITY_STYLE = {
 // dimulai dari 001 dan terus berlanjut (002, 003, ...). Tiket lama berformat NIT-YYYYMMDD-NNN tidak diubah.
 // Kategori baru (mis. "FO Cut" kode FOC): tambahkan nama ke KEJADIAN_CATEGORIES dan kodenya di sini.
 const KEJADIAN_TICKET_CODE = {
-  "Gangguan OSP": "OSP",
+  "FO Cut": "FOC",
+  "Gangguan OSP": "OSP", // kategori lama (laporan lama tetap terbaca)
   "Gangguan Perangkat": "PRK",
   "Kabel Laut": "KBL",
   "Pekerjaan Pihak Ketiga": "PPK",
@@ -7565,6 +7566,7 @@ const I18N_EXTRA = {
 "GPS asli selalu memiliki ketidakpastian > 3 m.": "Real GPS always has an uncertainty > 3 m.",
 "GPS masih hidup": "GPS is still on",
 "Gangguan OSP": "OSP Disruption",
+"FO Cut": "FO Cut",
 "Gangguan Perangkat": "Equipment Disruption",
 "Hadir tepat waktu / Piket Malam → 100 poin (nilai penuh)": "Present on time / Night Duty → 100 points (full score)",
 "Hasil selfie": "Selfie result",
@@ -13437,10 +13439,33 @@ function teamReportWitaHM(iso) {
 }
 // Semua jalur yang terkait satu laporan (bisa lebih dari satu). Kalau tidak dipilih manual, ditebak dari teks (1 jalur).
 function teamReportSegmentKeysOf(k) {
+  // 1) cocokkan NAMA jalur yang tampil di laporan kejadian (OSP ROUTE) dengan kolom jalur di PDF, supaya PDF = yang terlihat di laporan
+  const norm = x => String(x == null ? "" : x).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const out = [];
+  const add = key => { if (key && !out.includes(key)) out.push(key); };
+  let names = [];
+  try { names = kejadianRouteNameList(k); } catch (e) { names = []; }
+  names.forEach(n => {
+    const nn = norm(n);
+    if (!nn) return;
+    const exact = TEAM_REPORT_SEGMENTS.filter(s => [s.name, s.label, s.short].some(v => norm(v) === nn));
+    if (exact.length) { exact.forEach(s => add(s.key)); return; }
+    // nama umum tanpa nomor (mis. "IGG" / "SEA-US") = semua kolom yang diawali nama itu (IGG Line 1 & IGG Line 2)
+    TEAM_REPORT_SEGMENTS.filter(s => norm(s.name).startsWith(nn + " ")).forEach(s => add(s.key));
+  });
+  if (out.length) return out;
+  // 2) kunci jalur yang tersimpan
   const picked = kejadianRouteKeys(k).filter(key => TEAM_REPORT_SEGMENTS.some(s => s.key === key));
   if (picked.length) return picked;
+  // 3) tebak dari teks
   const g = teamReportSegmentOf(k);
   return g ? [g] : [];
+}
+// Pekerjaan pihak ke-3: kategori resmi, atau laporan lama tanpa kategori yang teksnya menyebut "pihak ke 3"
+function teamReportIsThird(k) {
+  if (!k) return false;
+  if (k.category === "Pekerjaan Pihak Ketiga") return true;
+  return !k.category && /pihak\s*(?:ke\s*-?\s*)?(?:3|tiga)\b/i.test([k.title, k.note].filter(Boolean).join(" "));
 }
 function teamReportSegmentOf(k) {
   // jalur yang dipilih langsung di form Lapor Kejadian (kategori Gangguan OSP) didahulukan
@@ -13492,6 +13517,7 @@ async function teamDailySave(date, areaKey, entry) {
   await withTimeout(db.collection(COL.SETTINGS).doc("teamReport_" + date.slice(0, 7)).set({ days: { [date]: { [areaKey]: entry } } }, { merge: true }), 20000, "Gagal menyimpan laporan harian ke server");
 }
 function teamReportIsFoCut(k) {
+  if (k.category === "FO Cut" || k.category === "Gangguan OSP") return true; // "Gangguan OSP" = nama kategori lama, kini FO Cut
   if (String(k.ticketCode || "") === "FOC") return true;
   return /\bFO\s*CUT\b|\bFOC\b|FIBER\s*CUT|KABEL\s+PUTUS|FO\s+PUTUS/i.test([k.category, k.title, k.note].filter(Boolean).join(" "));
 }
@@ -13533,7 +13559,7 @@ function buildTeamReportDays(monthKey, areaId, extraDates = []) {
   const addDay = ds => { const [y, m, dd] = ds.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd + 1)).toISOString().slice(0, 10); };
   getKejadianReportsForMonth(monthKey).filter(k => k.createdAt && inScope(k.userId)).forEach(k => {
     const d0 = todayDateStrWITA(new Date(k.createdAt));
-    if (teamReportIsFoCut(k) || k.category === "Pekerjaan Pihak Ketiga") {
+    if (teamReportIsFoCut(k) || teamReportIsThird(k)) {
       // FO Cut & Pekerjaan Pihak Ketiga yang belum selesai tampil di setiap tanggal sampai hari diselesaikan (atau sampai hari ini)
       const done = k.status === KEJADIAN_STATUS.SELESAI;
       let end = done ? todayDateStrWITA(new Date(k.finishedAt || k.updatedAt || k.createdAt)) : today;
@@ -13704,7 +13730,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     d.kejadian.forEach(k => {
       const keys = teamReportSegmentKeysOf(k);
       if (teamReportIsFoCut(k)) { foAll.push(k); keys.forEach(key => (foByKey[key] = foByKey[key] || []).push(k)); }
-      else if (k.category === "Pekerjaan Pihak Ketiga" && keys.length) keys.forEach(key => (thirdByKey[key] = thirdByKey[key] || []).push(k));
+      else if (teamReportIsThird(k) && keys.length) keys.forEach(key => (thirdByKey[key] = thirdByKey[key] || []).push(k));
       else others.push(k);
     });
     // ---- keterangan: FO cut, kejadian lain, izin/cuti/tidak masuk (kalau tidak ada kejadian: kondisi aman) ----
@@ -13903,7 +13929,7 @@ function teamReportDayEntry(d, areaId, manualFor, cfg) {
   d.kejadian.forEach(k => {
     const keys = teamReportSegmentKeysOf(k);
     if (teamReportIsFoCut(k)) { foAll.push(k); keys.forEach(key => (foByKey[key] = foByKey[key] || []).push(k)); }
-    else if (k.category === "Pekerjaan Pihak Ketiga" && keys.length) keys.forEach(key => (thirdByKey[key] = thirdByKey[key] || []).push(k));
+    else if (teamReportIsThird(k) && keys.length) keys.forEach(key => (thirdByKey[key] = thirdByKey[key] || []).push(k));
     else others.push(k);
   });
   const man = manualFor(d.date);
@@ -14240,7 +14266,7 @@ function TeamDailyInputModal({ user, areaId: areaIdIn, onClose }) {
     return () => { alive = false; };
   }, [date, areaKey]);
   const att = useMemo(() => teamReportAttendance(date, areaId), [date, areaId, store.records, store.leaves, store.users, store.schedules]);
-  const kej = useMemo(() => getKejadianReports().filter(k => k.category === "Pekerjaan Pihak Ketiga" && k.createdAt && teamReportActiveOn(k, date) && userInAreaData(k.userId, areaId || "all")), [date, areaId, store.kejadian]);
+  const kej = useMemo(() => getKejadianReports().filter(k => teamReportIsThird(k) && k.createdAt && teamReportActiveOn(k, date) && userInAreaData(k.userId, areaId || "all")), [date, areaId, store.kejadian]);
   const autoThird = key => kej.filter(k => teamReportSegmentKeysOf(k).includes(key));
   const setSeg = (key, patch) => { setSegs(sv => ({ ...sv, [key]: { ...sv[key], ...patch } })); setSaved(false); };
   async function save() {
@@ -15394,7 +15420,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
   const bulanIni = reports.filter(k => String(k.createdAt || "").slice(0, 7) === todayDateStrWITA(getTrustedNow()).slice(0, 7)).length;
   const pct = n => total ? Math.round(n / total * 100) : 0;
   const review = inRange.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).sort((a, b) => (b.darurat ? 1 : 0) - (a.darurat ? 1 : 0) || (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 4);
-  const cats = KEJADIAN_CATEGORIES.map(c => [c, inRange.filter(k => k.category === c).length]).filter(x => x[1] > 0);
+  const cats = KEJADIAN_CATEGORIES.map(c => [c, inRange.filter(k => k.category === c || (c === "FO Cut" && k.category === "Gangguan OSP")).length]).filter(x => x[1] > 0);
   const initials = n => String(n || "?").split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase();
   const Kpi = (label, n, d, hl) => h("div", { className: "kj-kpi kj-go" + (hl ? " hl" : ""), ...goProps }, h("div", { className: "l" }, label), h("div", { className: "v" }, h("span", { className: "n" }, n), d ? h("span", { className: "d" }, d) : null));
   const Stage = (pill, cls, n, bar, hl) => h("div", { className: "kj-stage kj-go", ...goProps }, h("div", null, h("span", { className: "kj-pill " + cls }, pill), h("span", { className: "pc" }, pct(n) + "%")), h("div", { className: "kj-bar" + (hl ? " lm" : "") }, h("i", { style: { height: Math.max(total ? pct(n) : 0, n ? 12 : 4) + "%" } })), h("div", { className: "big" }, n, h("small", null, "laporan")));
