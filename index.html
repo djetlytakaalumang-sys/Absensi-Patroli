@@ -3969,6 +3969,14 @@ function showNightColumn(areaFilter, count) {
 }
 function anyAreaHasNightShift(areaFilter) {
   if (areaFilter && areaFilter !== "all") return areaHasNightShift(areaFilter);
+  // Piket Malam mengikuti pengaturan area akun yang sedang membuka:
+  //  - Karyawan / Leader: area miliknya sendiri.
+  //  - Admin Area / View Only: "Semua area" hanya berarti area-area aksesnya (kosong = semua area).
+  //  - Super Admin: semua area.
+  const au = window.__activeUser;
+  if (au && au.role === ROLES.EMPLOYEE) return userHasNightShift(au.id);
+  const scope = getScopeAreaIds();
+  if (scope) return scope.some(id => areaHasNightShift(id));
   const areas = getAreas();
   return areas.length === 0 || areaHasNightShift(null) || areas.some(a => areaHasNightShift(a.id));
 }
@@ -11965,7 +11973,7 @@ function HistoryPage({
     activeDot: {
       r: 6
     }
-  }), /*#__PURE__*/React.createElement(Line, {
+  }), (userHasNightShift(user.id) || chartData.some(d => d["Piket Malam"] > 0)) && /*#__PURE__*/React.createElement(Line, {
     type: "monotone",
     dataKey: "Piket Malam",
     stroke: "#4338CA",
@@ -15978,7 +15986,7 @@ function AdminDashboard({
       flexWrap: "wrap",
       marginBottom: 12
     }
-  }, [["all", "Semua"], [STATUS.HADIR, "Hadir"], [STATUS.TERLAMBAT, "Terlambat"], [STATUS.PIKET_MALAM, "Piket Malam"], [STATUS.ALPHA, "Alpa"], [STATUS.IZIN, "Izin"]].map(([val, label]) => /*#__PURE__*/React.createElement("button", {
+  }, [["all", "Semua"], [STATUS.HADIR, "Hadir"], [STATUS.TERLAMBAT, "Terlambat"], [STATUS.PIKET_MALAM, "Piket Malam"], [STATUS.ALPHA, "Alpa"], [STATUS.IZIN, "Izin"]].filter(([val]) => val !== STATUS.PIKET_MALAM || anyAreaHasNightShift(areaFilter) || pikMalamToday > 0).map(([val, label]) => /*#__PURE__*/React.createElement("button", {
     key: val,
     onClick: () => {
       setStatusFilter(val);
