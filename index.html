@@ -3673,9 +3673,9 @@ const KEJADIAN_PRIORITY_STYLE = {
 };
 // Nomor tiket: <AWALAN AREA>-<KODE KATEGORI>-<NNN>, mis. NIT-OSP-001 / NITA-OSP-001 (awalan: lihat KEJADIAN_AREA_PREFIX). Tiap kategori punya nomor urut sendiri yang
 // dimulai dari 001 dan terus berlanjut (002, 003, ...). Tiket lama berformat NIT-YYYYMMDD-NNN tidak diubah.
-// Kategori baru (mis. "FO Cut" kode FOC): tambahkan nama ke KEJADIAN_CATEGORIES dan kodenya di sini.
+// Kategori baru (mis. "FO Cut" kode FO): tambahkan nama ke KEJADIAN_CATEGORIES dan kodenya di sini.
 const KEJADIAN_TICKET_CODE = {
-  "FO Cut": "FOC",
+  "FO Cut": "FO",
   "Gangguan OSP": "OSP", // kategori lama (laporan lama tetap terbaca)
   "Gangguan Perangkat": "PRK",
   "Kabel Laut": "KBL",
@@ -3932,6 +3932,74 @@ async function updateKejadianRoute(id, routeKeys, routeNames) {
     _notifyStore();
     throw err;
   }
+}
+
+// Super Admin dapat mengganti kategori laporan kejadian (mis. Pekerjaan Pihak Ketiga <-> FO Cut). Nomor tiket ikut menyesuaikan kode kategori
+// baru (mis. NIT-PPK-004 -> NIT-FO-002): dokumen dipindah ke nomor baru (ID dokumen = nomor tiket) lewat transaksi, lalu dokumen lama dihapus.
+// Laporan Kegiatan Tim (PDF/Excel) langsung mengikuti kategori & nomor baru. Mengembalikan laporan terbaru (bisa ber-ID baru).
+async function updateKejadianCategory(id, category) {
+  if (!KEJADIAN_CATEGORIES.includes(category)) throw new Error("Kategori tidak valid.");
+  const idx = store.kejadian.findIndex(k => k.id === id);
+  if (idx === -1) throw new Error("Laporan tidak ditemukan.");
+  const previous = store.kejadian[idx];
+  if (!canChangeKejadianRoute(window.__activeUser)) throw new Error("Kamu tidak punya izin untuk mengubah kategori.");
+  assertUserAreaOwned(previous.userId);
+  if (previous.category === category) return previous;
+  const u = window.__activeUser;
+  const now = new Date().toISOString();
+  const patch = { category, categoryEdited: true, categoryEditedBy: (u && u.name) || null, categoryEditedAt: now };
+  const col = db.collection(COL.KEJADIAN);
+  const oldId = previous.ticketId || previous.id;
+  const newCode = kejadianTicketCode(category);
+  const oldCode = previous.ticketCode || ((/^[A-Za-z]+-([A-Za-z]+)-\d+$/.exec(oldId) || [])[1] || null);
+  if (!previous.ticketId || oldCode === newCode) {
+    // kode tiket sama (atau laporan tanpa nomor tiket): cukup ganti kategori
+    store.kejadian = store.kejadian.map(k => k.id === id ? { ...k, ...patch } : k);
+    _notifyStore();
+    try {
+      await withTimeout(col.doc(id).update(patch), 20000, "Gagal menyimpan kategori ke server");
+      return { ...previous, ...patch };
+    } catch (err) {
+      store.kejadian = store.kejadian.map(k => k.id === id ? previous : k);
+      _notifyStore();
+      throw err;
+    }
+  }
+  const prefix = previous.ticketPrefix || ((/^([A-Za-z]+)-/.exec(oldId) || [])[1]) || "NIT";
+  let seq = nextLocalTicketSeq(newCode, prefix);
+  try {
+    const top = await withTimeout(col.where(firebase.firestore.FieldPath.documentId(), ">=", prefix + "-" + newCode + "-").where(firebase.firestore.FieldPath.documentId(), "<", prefix + "-" + newCode + "-\uf8ff").orderBy(firebase.firestore.FieldPath.documentId(), "desc").limit(1).get(), 8000, "cek nomor tiket");
+    top.forEach(d => { const m = /-(\d+)$/.exec(d.id); if (m) seq = Math.max(seq, parseInt(m[1], 10) + 1); });
+  } catch (e) {/* abaikan: nomor tetap dijaga transaksi di bawah */}
+  const oldRef = col.doc(id);
+  let moved = null;
+  for (let tries = 0; tries < 60 && !moved; tries++) {
+    const newId = formatKejadianTicketId(newCode, seq, prefix);
+    const doc = { ...previous, ...patch, id: newId, ticketId: newId, ticketCode: newCode, ticketPrefix: prefix, ticketSeq: seq, previousTicketId: oldId };
+    const newRef = col.doc(newId);
+    let ok;
+    try {
+      ok = await withTimeout(db.runTransaction(async tx => {
+        const snap = await tx.get(newRef);
+        if (snap.exists) return false;
+        tx.set(newRef, doc);
+        tx.delete(oldRef);
+        return true;
+      }), 20000, "Gagal mengubah kategori & nomor tiket di server");
+    } catch (err) {
+      if (err && err.code === "permission-denied" && tries === 0) {
+        const batch = db.batch();
+        batch.set(newRef, doc); batch.delete(oldRef);
+        await withTimeout(batch.commit(), 20000, "Gagal mengubah kategori & nomor tiket di server");
+        ok = true;
+      } else throw err;
+    }
+    if (ok) moved = doc; else seq++;
+  }
+  if (!moved) throw new Error("Gagal membuat nomor tiket baru. Coba lagi.");
+  store.kejadian = [...store.kejadian.filter(k => k.id !== id && k.id !== moved.id), moved];
+  _notifyStore();
+  return moved;
 }
 
 // Hapus permanen satu laporan kejadian (beserta foto & riwayat update, karena semuanya satu dokumen)
@@ -13517,8 +13585,10 @@ async function teamDailySave(date, areaKey, entry) {
   await withTimeout(db.collection(COL.SETTINGS).doc("teamReport_" + date.slice(0, 7)).set({ days: { [date]: { [areaKey]: entry } } }, { merge: true }), 20000, "Gagal menyimpan laporan harian ke server");
 }
 function teamReportIsFoCut(k) {
-  if (k.category === "FO Cut" || k.category === "Gangguan OSP") return true; // "Gangguan OSP" = nama kategori lama, kini FO Cut
-  if (String(k.ticketCode || "") === "FOC") return true;
+  const isFoCat = k.category === "FO Cut" || k.category === "Gangguan OSP"; // "Gangguan OSP" = nama kategori lama, kini FO Cut
+  if (k.categoryEdited) return isFoCat; // kategori diubah Super Admin = keputusan akhir (ikut berubah di PDF)
+  if (isFoCat) return true;
+  if (["FO", "FOC"].includes(String(k.ticketCode || ""))) return true;
   return /\bFO\s*CUT\b|\bFOC\b|FIBER\s*CUT|KABEL\s+PUTUS|FO\s+PUTUS/i.test([k.category, k.title, k.note].filter(Boolean).join(" "));
 }
 // Teks sel jalur untuk FO Cut: hari pertama = kejadian baru, hari ke-2 dst = UPDATE (bukan kejadian baru).
@@ -24562,7 +24632,24 @@ function KejadianDetailModal({
   const [route, setRoute] = useState({ keys: kejadianRouteKeys(k), names: kejadianRouteNameList(k) });
   const [routeBusy, setRouteBusy] = useState(false);
   const [routeErr, setRouteErr] = useState("");
+  const [cat, setCat] = useState(k.category || "");
+  const [catBusy, setCatBusy] = useState(false);
+  const [catErr, setCatErr] = useState("");
   const canRoute = canChangeKejadianRoute(window.__activeUser);
+  async function changeCategory(v) {
+    const prev = cat;
+    setCat(v); setCatBusy(true); setCatErr("");
+    try {
+      const res = await updateKejadianCategory(k.id, v);
+      if (res && res.id !== k.id) { // nomor tiket berubah: daftar dimuat ulang dengan nomor baru
+        try { window.alert("Kategori diubah menjadi " + v + ".\nNomor tiket baru: " + res.ticketId + " (sebelumnya " + (k.ticketId || k.id) + ")"); } catch (e) {}
+        onClose();
+        return;
+      }
+    }
+    catch (err) { setCat(prev); setCatErr((err && err.message) || "Gagal menyimpan kategori. Coba lagi."); }
+    finally { setCatBusy(false); }
+  }
   const [, setRouteTick] = useState(0);
   useEffect(() => {
     const fn = () => setRouteTick(t => t + 1);
@@ -24605,7 +24692,12 @@ function KejadianDetailModal({
       h("div", { style: { marginTop: 10 } },
         h(DetailRow, { label: "Pelapor" }, k.userName || "-"),
         h(DetailRow, { label: "Waktu lapor" }, detailDateTime(k.createdAt)),
-        k.category && h(DetailRow, { label: "Kategori" }, k.category),
+        canRoute ? h(DetailRow, { label: "Kategori" },
+          h("div", { style: { width: "100%" } },
+            h("select", { value: cat, disabled: catBusy, onChange: e => changeCategory(e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid var(--slate-mist)", fontSize: 14, background: "#fff", color: "var(--navy-900)" } },
+              [...(cat && !KEJADIAN_CATEGORIES.includes(cat) ? [cat] : []), ...KEJADIAN_CATEGORIES].map(c => h("option", { key: c, value: c }, c))),
+            catBusy ? h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Menyimpan\u2026") : null,
+            catErr ? h("p", { style: { fontSize: 11.5, color: "var(--red)", marginTop: 4 } }, catErr) : h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Nomor tiket ikut menyesuaikan kategori. Perubahan langsung masuk ke Laporan Kegiatan Tim (PDF)."))) : (k.category && h(DetailRow, { label: "Kategori" }, k.category)),
         canRoute ? h(DetailRow, { label: "Jalur OSP" },
           h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, width: "100%" } },
             [...route.keys.filter(kk => !routeOpts.some(r => r.key === kk)).map((kk, i) => ({ key: kk, name: route.names[route.keys.indexOf(kk)] || kk })), ...routeShown].map(r => {
