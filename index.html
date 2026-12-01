@@ -7992,7 +7992,7 @@ const I18N_EXTRA2 = {
  "Laporan PDF gagal pada tahap:": "PDF report failed at stage:",
  "Simpan pengaturan laporan": "Save report settings",
  "Tersimpan untuk area": "Saved for area",
- "Jalur kabel di laporan (pilih sesuai area di atas)": "Cable routes in the report (choose according to the area above)",
+ "Jalur OSP di laporan (pilih sesuai area di atas)": "OSP routes in the report (choose according to the area above)",
  "Rekap mencakup semua karyawan di area": "The recap covers all employees in the area",
  "(belum dicentang di area ini)": "(not checked in this area)",
  "Laporan kejadian baru": "New incident reports",
@@ -8005,7 +8005,7 @@ const I18N_EXTRA2 = {
  "Gagal menyimpan.": "Failed to save.",
  "Belum punya area": "No area yet",
  "Isi Laporan Harian": "Fill in Daily Report",
- "Tambah jalur kabel baru, mis. Interlink JTN - DC": "Add a new cable route, e.g. Interlink JTN - DC",
+ "Tambah jalur OSP baru, mis. Interlink JTN - DC": "Add a new OSP route, e.g. Interlink JTN - DC",
  "Pilihan jalur disimpan terpisah untuk tiap area.": "Route choices are saved separately for each area.",
  "Otomatis: nama pembuat": "Automatic: creator's name",
  "Cari nama karyawan": "Search employee name",
@@ -13356,8 +13356,8 @@ function ExcelRangeModal({
 
 /* ======================= LAPORAN KEGIATAN TIM (Excel, format rekap bulanan) ======================= */
 // Dibuat dari data yang sudah ada (patroli, presensi, laporan kejadian) dan diunduh dari bagian "Basis Data Presensi".
-// Jalur kabel yang bisa dipilih untuk laporan (per area). Kolom laporan mengikuti jalur yang dipilih di form Laporan Kegiatan Tim;
-// jalur lain bisa ditambahkan sendiri lewat kolom "Tambah jalur kabel". Urutan kolom = urutan di daftar ini (jalur tambahan di akhir).
+// Jalur OSP yang bisa dipilih untuk laporan (per area). Kolom laporan mengikuti jalur yang dipilih di form Laporan Kegiatan Tim;
+// jalur lain bisa ditambahkan sendiri lewat kolom "Tambah jalur OSP". Urutan kolom = urutan di daftar ini (jalur tambahan di akhir).
 const TEAM_ROUTE_CATALOG = [
   { group: "NIT", title: "NIT (Timur)", items: [
     { key: "igg", name: "IGG", head: "JALUR FO SEGMEN IGG LINE 1 DAN LINE 2", label: "IGG line 1 dan line 2", short: "IGG", galvanis: true, re: /\bIGG\b/i, prio: 10 },
@@ -13493,6 +13493,8 @@ function teamRoutesPush(c) {
   if (json === window.__teamRoutesRemoteJson) return;
   const prevJson = window.__teamRoutesRemoteJson;
   window.__teamRoutesRemoteJson = json;
+  // perubahan dari perangkat ini sendiri tidak memicu listener server, jadi beri tahu komponen lain (filter, form, editor jalur) di perangkat ini
+  try { setTimeout(() => window.dispatchEvent(new Event("nit-team-routes-updated")), 0); } catch (e) {}
   try {
     db.collection(COL.SETTINGS).doc("teamReportRoutes").set(n).catch(e => { window.__teamRoutesRemoteJson = prevJson; console.warn("Gagal menyimpan daftar jalur ke server:", e && e.message); });
   } catch (e) {}
@@ -13769,7 +13771,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
   // Tampilan mengikuti contoh Excel (Arial 4, lebar kolom & tinggi baris sama). Ubah REPORT_FONT_SIZE bila ingin huruf lebih besar.
   const REPORT_FONT_SIZE = 4, ROW_PT = 6.75;
   const ws = wb.addWorksheet("PATROLI", { views: [{ state: "frozen", ySplit: 4 }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9, printTitlesRow: "4:4", margins: { left: 0.04, right: 0.04, top: 0.2, bottom: 0.2, header: 0, footer: 0 } } });
-  // A NO | B TANGGAL | C KONDISI BMH | D... jalur kabel yang dipilih | KETERANGAN | PETUGAS | PARAF
+  // A NO | B TANGGAL | C KONDISI BMH | D... jalur OSP yang dipilih | KETERANGAN | PETUGAS | PARAF
   // footer cetak di tiap halaman (sama seperti PDF): kiri = tanggal & jam cetak, tengah = nomor halaman, kanan = judul laporan
   {
     const xStamp = new Date().toLocaleString("en-US", { timeZone: "Asia/Makassar", year: "2-digit", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -14145,7 +14147,7 @@ async function exportTeamActivityReportPDFCore({ monthKey, areaId, cfg, user }, 
   const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 8; // margin kiri/kanan tipis supaya kolom bisa lebih lebar
   let FS = 7; const PAD = 1.5; // ukuran font dipilih otomatis (di bawah) supaya 5 tanggal muat dalam 1 halaman
-  const segList = TEAM_REPORT_SEGMENTS.slice(); // jalur kabel sesuai pilihan di form
+  const segList = TEAM_REPORT_SEGMENTS.slice(); // jalur OSP sesuai pilihan di form
   const SIGNERS = teamReportSigners(cfg, user);
   const PARAF_NAME = String(cfg.signer || (user && user.name) || "").trim(); // nama di kolom PARAF (terpisah dari kotak "Dibuat oleh" di tanda tangan)
   const segW = Math.max(18, Math.min(60, Math.floor(((PW - 2 * M) - 7 - 15 - 16 - 28 - 22 - 15) * 100 / Math.max(1, segList.length)) / 100)); // lebar kolom jalur mengisi sisa lebar halaman
@@ -14636,11 +14638,11 @@ function TeamReportModal({ user, onClose }) {
           h("p", { style: { fontSize: 12.5, color: "var(--navy-900)", flex: 1, minWidth: 180 } }, "Catat harian: tidak ada / ada pekerjaan pihak ke-3 per jalur, dan lihat siapa yang masuk atau tidak."),
           h(Button, { variant: "outline", size: "sm", onClick: () => { teamReportCfgSave({ title: cfg.title, location: cfg.location, condition: cfg.condition, headerLeft: cfg.headerLeft, headerRight: cfg.headerRight, logoLeft: cfg.logoLeft, logoRight: cfg.logoRight, notes: cfg.notes, signers: cfg.signers, printedBy: cfg.printedBy, routes: cfg.routes, customRoutes: cfg.customRoutes, routeNames: cfg.routeNames, hiddenRoutes: cfg.hiddenRoutes, routeOrder: cfg.routeOrder }); setShowDaily(true); } }, h(Icon, { name: "clipboard-list", size: 14 }), " Isi Laporan Harian")),
         h("div", null,
-          h("label", { className: "label" }, "Jalur kabel di laporan (pilih sesuai area di atas)"),
+          h("label", { className: "label" }, "Jalur OSP di laporan (pilih sesuai area di atas)"),
           h("div", { style: { border: "1px solid var(--line)", borderRadius: 12, padding: "8px 12px" } },
             allRouteRows.length ? allRouteRows.map((r, i) => routeRow(r, i, allRouteRows.length)) : h("p", { style: { fontSize: 12.5, color: "var(--t-faint)", padding: "6px 0" } }, "Belum ada jalur yang ditetapkan untuk area ini. Minta super admin mengaturnya."),
             !leaderOnly && h("div", { className: "flex", style: { gap: 8, marginTop: 6 } },
-              h("input", { className: "input", value: newRoute, placeholder: "Tambah jalur kabel baru, mis. Interlink JTN - DC", onChange: e => setNewRoute(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); addRoute(); } } }),
+              h("input", { className: "input", value: newRoute, placeholder: "Tambah jalur OSP baru, mis. Interlink JTN - DC", onChange: e => setNewRoute(e.target.value), onKeyDown: e => { if (e.key === "Enter") { e.preventDefault(); addRoute(); } } }),
               h(Button, { variant: "outline", size: "sm", onClick: addRoute }, "Tambah"))),
           h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Urutan daftar = urutan kolom di laporan; pindahkan dengan tombol \u25B2 \u25BC. " + (leaderOnly ? "Daftar jalur untuk area ini ditetapkan oleh super admin dan tidak bisa diubah oleh Leader. " : "Nama jalur bisa diubah (Edit) atau dihapus dari daftar (Hapus). ") + "Pilihan jalur disimpan terpisah untuk tiap area.")),
         field("Judul laporan", "title", true),
@@ -17419,6 +17421,12 @@ function PatrolPage({
   const [kejadianSort, setKejadianSort] = useState("status");
   const [myRouteF, setMyRouteF] = useState("all");
   const [teamRouteF, setTeamRouteF] = useState("all");
+  const [, setDashRouteTick] = useState(0);
+  useEffect(() => { // jalur dicentang/diubah di Laporan Kegiatan Tim -> daftar filter ikut berubah
+    const fn = () => setDashRouteTick(t => t + 1);
+    window.addEventListener("nit-team-routes-updated", fn);
+    return () => window.removeEventListener("nit-team-routes-updated", fn);
+  }, []);
   const dashRouteOpts = kejadianRouteFilterOptions(user, null); // jalur area pengguna ini (sama dengan form Lapor Kejadian)
   const myRouteSel = dashRouteOpts.find(r => r.key === myRouteF) || null;
   const teamRouteSel = dashRouteOpts.find(r => r.key === teamRouteF) || null;
@@ -21338,11 +21346,11 @@ function PanduanPage() {
   );
 
   const kegiatanSection = React.createElement(GuideSection, { icon: "clipboard-list", title: "Laporan Kegiatan Tim (PDF & Excel)" },
-    React.createElement("p", null, "Laporan Kegiatan Tim adalah rekap bulanan per tanggal: petugas yang bertugas, kondisi BMH, kondisi tiap jalur kabel, keterangan, dan tanda tangan. Dibuka lewat tombol \"Laporan Kegiatan\" di halaman Basis Data Presensi, lalu diunduh sebagai PDF atau Excel (halaman/sheet terakhir berisi rekap kehadiran per anggota)."),
+    React.createElement("p", null, "Laporan Kegiatan Tim adalah rekap bulanan per tanggal: petugas yang bertugas, kondisi BMH, kondisi tiap jalur OSP, keterangan, dan tanda tangan. Dibuka lewat tombol \"Laporan Kegiatan\" di halaman Basis Data Presensi, lalu diunduh sebagai PDF atau Excel (halaman/sheet terakhir berisi rekap kehadiran per anggota)."),
     React.createElement(GuideList, {
       items: [
-        "Pilih Bulan dan Area. Tidak ada lagi pengelompokan NIT/NITA: cukup pilih area, lalu centang jalur kabel yang ingin tampil sebagai kolom. Pilihan jalur disimpan terpisah untuk tiap area.",
-        "Daftar jalur kabel bisa diubah: tekan \"Edit\" untuk mengganti nama jalur, \"Hapus\" untuk membuangnya dari daftar, atau tambahkan jalur baru lewat kolom \"Tambah jalur kabel baru\". Perubahan langsung tersimpan di perangkat ini dan ikut dipakai di form Lapor Kejadian. Daftar ini tersimpan per perangkat.",
+        "Pilih Bulan dan Area. Tidak ada lagi pengelompokan NIT/NITA: cukup pilih area, lalu centang jalur OSP yang ingin tampil sebagai kolom. Pilihan jalur disimpan terpisah untuk tiap area.",
+        "Daftar jalur OSP bisa diubah: tekan \"Edit\" untuk mengganti nama jalur, \"Hapus\" untuk membuangnya dari daftar, atau tambahkan jalur baru lewat kolom \"Tambah jalur OSP baru\". Perubahan langsung tersimpan di perangkat ini dan ikut dipakai di form Lapor Kejadian. Daftar ini tersimpan per perangkat.",
         "Jam patroli di laporan selalu tertulis Mulai 08:00 dan Selesai 17:00 untuk semua jalur dan semua tanggal.",
         "Kolom Gambar sudah tidak ada. Kolom laporan: No, Tanggal, Kondisi BMH, kolom tiap jalur, Keterangan, Petugas, dan Paraf (nama pembuat laporan).",
         "Teks jalur Bifrost Fronthaul menyebut SEA-US juga (\"BIFROST FRONTHAUL dan SEA-US\").",
