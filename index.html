@@ -1304,6 +1304,7 @@ const DEFAULT_SETTINGS = {
   shiftEndTime: "17:00",
   nightShiftStart: "17:01",
   nightShiftEnd: "05:59",
+  nightShiftEnabled: true,
   officeLocations: [],
   areas: [],
   radiusMeters: 300,
@@ -3463,6 +3464,7 @@ async function importSchedules(entries) {
 function parseScheduleExcelRows(rows, monthKey) {
   const entries = [];
   const unmatched = [];
+  const skippedNight = new Set();
   const [y, m] = monthKey.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
   rows.forEach(row => {
@@ -3476,6 +3478,7 @@ function parseScheduleExcelRows(rows, monthKey) {
     for (let day = 1; day <= daysInMonth; day++) {
       const type = normalizeScheduleType(row[String(day)]);
       if (!type) continue;
+      if (type === SCHEDULE_TYPE.PIKET_MALAM && !userHasNightShift(user.id)) { skippedNight.add(user.username || username); continue; }
       const dateStr = `${monthKey}-${String(day).padStart(2, "0")}`;
       entries.push({
         userId: user.id,
@@ -3485,6 +3488,7 @@ function parseScheduleExcelRows(rows, monthKey) {
       });
     }
   });
+  skippedNight.forEach(un => unmatched.push(un + " (Piket Malam tidak dipakai di area ini, dilewati)"));
   return {
     entries,
     unmatched
@@ -3684,10 +3688,22 @@ const KEJADIAN_AREA_PREFIX = [
   { match: "tengah", prefix: "NITA" },
   { match: "barat", prefix: "NIB" }
 ];
-function kejadianTicketPrefix(user) {
-  const name = String(user && user.id ? getAreaName(getAreaIdOfUser(user.id)) : "").toLowerCase();
+// Awalan bawaan dari nama area (dipakai bila awalan belum diisi di Pengaturan -> Area)
+function kejadianAutoPrefixFromName(areaName) {
+  const name = String(areaName || "").toLowerCase();
   const hit = KEJADIAN_AREA_PREFIX.find(x => name.includes(x.match));
   return hit ? hit.prefix : "NIT";
+}
+function kejadianCleanPrefix(v) {
+  return String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+}
+// Awalan yang diatur di Pengaturan -> Area (area.ticketPrefix) diutamakan
+function kejadianTicketPrefix(user) {
+  const areaId = user && user.id ? getAreaIdOfUser(user.id) : null;
+  const area = areaId ? getAreas().find(x => x.id === areaId) : null;
+  const custom = area ? kejadianCleanPrefix(area.ticketPrefix) : "";
+  if (custom) return custom;
+  return kejadianAutoPrefixFromName(area ? area.name : "");
 }
 function formatKejadianTicketId(code, n, prefix = "NIT") {
   return prefix + "-" + code + "-" + String(n).padStart(3, "0");
@@ -3848,9 +3864,10 @@ async function updateKejadianStatus(id, status, extra = {}) {
   }
 }
 
-// Super Admin dan Leader Team boleh mengubah jalur OSP laporan kejadian (juga yang sudah selesai) supaya Laporan Kegiatan Tim ikut berubah.
+// Hanya Super Admin yang boleh mengubah jalur OSP laporan kejadian (juga yang sudah selesai) supaya Laporan Kegiatan Tim ikut berubah.
 function canChangeKejadianRoute(user) {
-  return !!user && (user.role === ROLES.ADMIN || isTeamLeader(user));
+  // hanya Super Admin (role "admin") yang boleh mengganti jalur OSP laporan kejadian
+  return !!user && user.role === ROLES.ADMIN;
 }
 // Jalur OSP satu laporan bisa lebih dari satu (routeKeys / routeNames). Data lama (routeKey tunggal) tetap terbaca.
 function kejadianRouteKeys(k) {
@@ -3927,8 +3944,25 @@ function getWorkHoursForUser(userId) {
     checkInDeadline: j && j.checkInDeadline || g.checkInDeadline,
     shiftEndTime: j && j.shiftEndTime || g.shiftEndTime,
     nightShiftStart: j && j.nightShiftStart || g.nightShiftStart,
-    nightShiftEnd: j && j.nightShiftEnd || g.nightShiftEnd
+    nightShiftEnd: j && j.nightShiftEnd || g.nightShiftEnd,
+    nightShiftEnabled: j && typeof j.nightShiftEnabled === "boolean" ? j.nightShiftEnabled : g.nightShiftEnabled !== false
   };
+}
+// Piket Malam bisa dimatikan per area (Pengaturan -> Jam & Presensi). Area tanpa Piket Malam: tidak ada deteksi otomatis,
+// pilihan Piket Malam disembunyikan dari Jadwal Kerja, dan P di template/impor jadwal dilewati.
+function userHasNightShift(userId) {
+  return getWorkHoursForUser(userId).nightShiftEnabled !== false;
+}
+function areaHasNightShift(areaId) {
+  const g = getSettings();
+  const a = areaId && areaId !== "all" ? getAreas().find(x => x.id === areaId) : null;
+  const j = a && a.jam;
+  return j && typeof j.nightShiftEnabled === "boolean" ? j.nightShiftEnabled : g.nightShiftEnabled !== false;
+}
+function anyAreaHasNightShift(areaFilter) {
+  if (areaFilter && areaFilter !== "all") return areaHasNightShift(areaFilter);
+  const areas = getAreas();
+  return areas.length === 0 || areaHasNightShift(null) || areas.some(a => areaHasNightShift(a.id));
 }
 // Menghitung berapa menit keterlambatan check-in dibanding batas jam masuk (0 jika tidak terlambat)
 function getLateMinutes(record) {
@@ -4710,6 +4744,7 @@ function isLate(t, userId) {
 }
 function isNightShift(t, userId) {
   const s = getWorkHoursForUser(userId);
+  if (s.nightShiftEnabled === false) return false;
   const start = (s.nightShiftStart || "17:01") + ":00";
   const end = (s.nightShiftEnd || "05:59") + ":59";
   if (start <= end) {
@@ -6801,7 +6836,7 @@ const I18N_EXTRA = {
 "belum presensi": "not checked in yet",
 "beserta seluruh riwayat presensinya akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.": "and all of their attendance history will be permanently deleted. This action cannot be undone.",
 "checkpoint akan dipantau selama patroli berlangsung.": "checkpoints will be monitored while the patrol is in progress.",
-"dikembalikan ke jam bawaan.": "reset to the default hours.",
+"dikembalikan ke jam server.": "reset to the default hours.",
 "entri jadwal untuk bulan": "schedule entries for the month",
 "karyawan belum absen pulang": "employees have not checked out",
 "laporan darurat aktif": "active emergency reports",
@@ -6845,7 +6880,7 @@ const I18N_EXTRA = {
 "Area / Jalur tim:": "Team area / route:",
 "Area dihapus.": "Area deleted.",
 "Area ditambahkan.": "Area added.",
-"Area ini belum punya jam sendiri, jadi memakai jam bawaan. Tekan Simpan untuk membuat jam khusus area ini.": "This area has no hours of its own yet, so it uses the default hours. Press Save to create hours specific to this area.",
+"Area ini belum punya jam sendiri, jadi memakai jam server. Tekan Simpan untuk membuat jam khusus area ini.": "This area has no hours of its own yet, so it uses the default hours. Press Save to create hours specific to this area.",
 "Area ini memakai jam sendiri.": "This area uses its own hours.",
 "Area lokasi ini": "This location's area",
 "Area lokasi presensi": "Attendance location area",
@@ -6994,7 +7029,7 @@ const I18N_EXTRA = {
 "Gagal mengambil riwayat bulan tersebut dari server. Coba lagi.": "Failed to fetch that month's history from the server. Try again.",
 "Gagal mengambil riwayat dari server. Coba lagi.": "Failed to fetch the history from the server. Try again.",
 "Gagal mengambil riwayat presensi bulan tersebut dari server": "Failed to fetch that month's attendance history from the server",
-"Gagal mengembalikan jam ke bawaan.": "Failed to restore the hours to default.",
+"Gagal mengembalikan jam ke jam server.": "Failed to restore the hours to default.",
 "Gagal menghapus akun dari server": "Failed to delete the account from the server",
 "Gagal menghapus akun dari server. Coba lagi.": "Failed to delete the account from the server. Try again.",
 "Gagal menghapus area. Coba lagi.": "Failed to delete the area. Try again.",
@@ -7063,7 +7098,7 @@ const I18N_EXTRA = {
 "Hanya Super Admin yang bisa melihat semua area. Admin dan View Only hanya melihat area yang diberikan ke akunnya (pilihan 'Semua area saya' menggabungkan area itu).": "Only the Super Admin can see all areas. Admin and View Only only see the areas given to their account (the 'All my areas' option combines those areas).",
 "Hanya Super Admin yang bisa menambah area.": "Only the Super Admin can add areas.",
 "Hanya Super Admin yang bisa menghapus area.": "Only the Super Admin can delete areas.",
-"Hanya Super Admin yang bisa mengubah jam bawaan.": "Only the Super Admin can change the default hours.",
+"Hanya Super Admin yang bisa mengubah jam server.": "Only the Super Admin can change the default hours.",
 "Hanya beri peringatan": "Warning only",
 "Hanya mengakses presensi, patroli, jadwal, penilaian, riwayat, izin, dan lembur milik sendiri.": "Can only access their own attendance, patrol, schedule, rating, history, leave, and overtime.",
 "Hapus Laporan\" dan konfirmasi. Laporan beserta foto dan seluruh riwayat updatenya terhapus permanen dan tidak bisa dikembalikan. Kalau perlu arsip, ekspor ke Excel atau PDF dulu.": "Delete Report\" and confirm. The report along with its photos and entire update history is permanently deleted and cannot be restored. If you need an archive, export to Excel or PDF first.",
@@ -7722,6 +7757,16 @@ const I18N_EXTRA = {
 "Disetujui:": "Approved:",
 "Foto profil karyawan": "Employee profile photo",
 "Jam bawaan": "Default hours",
+"Jam Server (dipakai area yang belum punya jam sendiri)": "Server time (used by areas without their own hours)",
+"Jam Server": "Server time",
+"Jam server": "Server time",
+"Jam server dipakai oleh area yang belum punya pengaturan jam sendiri. Jamnya mengikuti zona waktu tiap area (WITA/WIB).": "Server time is used by areas without their own hour settings. Times follow each area's time zone (WITA/WIB).",
+"Kembalikan ke jam server": "Reset to server time",
+"Mengikuti jam server": "Follows server time",
+"Jam server memakai Piket Malam": "Server time uses Night Duty",
+"Area ini memakai Piket Malam": "This area uses Night Duty",
+"Piket Malam tidak dipakai. Presensi malam dihitung sebagai Hadir/Terlambat biasa, dan pilihan Piket Malam disembunyikan dari Jadwal Kerja.": "Night Duty is not used. Night check-ins count as normal Present/Late, and the Night Duty option is hidden from the work schedule.",
+"Tidak ada": "None",
 "Jam khusus area": "Area-specific hours",
 "KARYAWAN": "EMPLOYEE",
 "MASUK": "IN",
@@ -15168,7 +15213,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
           review.map(k => h("div", { key: k.id, className: "kj-row" },
             h("div", { className: "kj-av" }, initials(k.userName)),
             h("div", { style: { flex: 1, minWidth: 0 } },
-              h("div", { className: "t" }, k.userName, k.ticketId ? " · " + k.ticketId : ""),
+              h("div", { className: "t" }, k.userName, k.ticketId ? " · " + k.ticketId : "", kejadianRouteNamesText(k) ? " · " + kejadianRouteNamesText(k) : ""),
               h("div", { className: "s" }, k.title || k.note),
               h("div", null, k.darurat ? h("span", { className: "kj-tag r" }, "Darurat") : null, h("span", { className: "kj-tag kj-st-" + k.status }, KEJADIAN_STATUS_LABEL[k.status]), k.category ? h("span", { className: "kj-tag n" }, k.category) : null)),
             h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau")))),
@@ -17728,7 +17773,7 @@ function EmployeesPage() {
       hh("option", { value: "all" }, "Semua Area"), ...areaOpts.map(a => hh("option", { key: a.id, value: a.id }, a.name)))) : null,
     field("Jadwal Hari Ini", hh("select", { value: schedFilter, onChange: e => setSchedFilter(e.target.value), "aria-label": "Filter jadwal hari ini", style: bareInput },
       hh("option", { value: "all" }, "Semua"),
-      ...[SCHEDULE_TYPE.MASUK, SCHEDULE_TYPE.PIKET_MALAM, SCHEDULE_TYPE.OFF, SCHEDULE_TYPE.IZIN].map(t => hh("option", { key: t, value: t }, displayStatusLabel(t))),
+      ...[SCHEDULE_TYPE.MASUK, SCHEDULE_TYPE.PIKET_MALAM, SCHEDULE_TYPE.OFF, SCHEDULE_TYPE.IZIN].filter(t => t !== SCHEDULE_TYPE.PIKET_MALAM || anyAreaHasNightShift(areaFilter)).map(t => hh("option", { key: t, value: t }, displayStatusLabel(t))),
       hh("option", { value: "none" }, "Belum dijadwalkan"))),
     hh("button", { type: "button", onClick: resetFilters, disabled: !filtersActive, title: "Reset filter", "aria-label": "Reset filter", style: { width: 48, height: 48, borderRadius: 14, background: "var(--slate-mist)", color: "var(--navy-700)", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 8px", flexShrink: 0, opacity: filtersActive ? 1 : 0.45, cursor: filtersActive ? "pointer" : "default" } }, hh(Icon, { name: "x", size: 18 })));
   return /*#__PURE__*/React.createElement("div", {
@@ -18344,7 +18389,7 @@ function MyKejadianItem({ k, user }) {
         : h("div", { style: { width: 40, height: 40, borderRadius: 8, background: "var(--slate-mist)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 } }, h(Icon, { name: "file-text", size: 16 })),
       h("div", { style: { flex: 1, minWidth: 0 } },
         h("p", { style: { fontSize: 13, fontWeight: 600, color: "var(--navy-900)", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" } }, kejadianTitle(k)),
-        h("p", { style: { fontSize: 11, color: "var(--t-faint)" } }, k.ticketId ? k.ticketId + " \u00b7 " : "", formatDateShortID(k.createdAt.slice(0, 10)), " \u00b7 ", formatClock(new Date(k.createdAt)), k.darurat ? " \u00b7 Darurat" : "", k.userId !== user.id ? " \u00b7 Pelapor: " + k.userName : ""),
+        h("p", { style: { fontSize: 11, color: "var(--t-faint)" } }, k.ticketId ? k.ticketId + " \u00b7 " : "", kejadianRouteNamesText(k) ? kejadianRouteNamesText(k) + " \u00b7 " : "", formatDateShortID(k.createdAt.slice(0, 10)), " \u00b7 ", formatClock(new Date(k.createdAt)), k.darurat ? " \u00b7 Darurat" : "", k.userId !== user.id ? " \u00b7 Pelapor: " + k.userName : ""),
         kejadianTicketChips(k)),
       h("div", { className: "flex", style: { alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" } },
         kejadianContinueBadge(k),
@@ -18621,7 +18666,7 @@ function KejadianPage() {
             h("div", { className: "flex", style: { alignItems: "center", gap: 6, flexWrap: "wrap" } },
               h("span", { style: { fontSize: 12, fontWeight: 500, color: "var(--t-muted)", lineHeight: 1.3 } }, k.userName),
               k.darurat && h("span", { className: "badge badge-alpha", style: { padding: "1px 8px", lineHeight: 1.3 } }, "Darurat")),
-            k.ticketId && h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 1, lineHeight: 1.3 } }, k.ticketId),
+            k.ticketId && h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 1, lineHeight: 1.3 } }, k.ticketId + (kejadianRouteNamesText(k) ? " \u00b7 " + kejadianRouteNamesText(k) : "")),
             k.title && h("p", { style: { fontSize: 16, fontWeight: 700, color: "var(--navy-900)", marginTop: 4, lineHeight: 1.3, overflowWrap: "anywhere" } }, k.title)),
           k.photo ? h("img", { src: k.photo, alt: "", style: { width: 44, height: 44, borderRadius: "50%", objectFit: "cover", flexShrink: 0 } }) : h("div", { style: { width: 44, height: 44, borderRadius: "50%", background: "var(--slate-mist)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 } }, h(Icon, { name: "file-text", size: 18, style: { color: "var(--t-faint)" } }))),
         h("div", { style: { marginTop: 4 } }, kejadianTicketChips(k)),
@@ -19800,7 +19845,9 @@ function downloadScheduleTemplate(areaFilter = "all") {
     wch: 6
   }))];
   const petunjuk = [["Template Import Jadwal Kerja — Presensi Piket"], [""], ["Cara pakai:"], ["1. Buka sheet \"Jadwal\". Kolom Username sudah otomatis diisi dari data karyawan saat ini."], ["2. Kolom \"Username\" harus PERSIS SAMA dengan username karyawan yang terdaftar di sistem."], ["3. Kolom \"No\" dan \"Nama Karyawan\" hanya untuk memudahkan membaca; sistem tidak membacanya"], ["   saat impor (hanya Username yang dipakai untuk mencocokkan karyawan)."], ["4. Kolom 1, 2, 3, ... 31 mewakili tanggal pada bulan yang akan diimpor. Isi tiap sel dengan"], ["   salah satu dari 3 jenis jadwal berikut (boleh kode huruf atau nama lengkap, tidak membedakan huruf besar/kecil):"], ["      - M  atau  Masuk              -> karyawan wajib presensi shift normal pada tanggal tsb"], ["      - P  atau  Piket Malam        -> karyawan wajib presensi shift piket malam (tanpa checkpoint patroli)"], ["      - S  atau  Standby On Call    -> karyawan standby on call / libur pada tanggal tsb (tidak dianggap alpha)"], ["   Kosongkan sel jika belum ada jadwal untuk tanggal tersebut."], ["5. Untuk bulan dengan kurang dari 31 hari (mis. Februari, April), biarkan kolom tanggal yang"], ["   melebihi jumlah hari di bulan itu tetap kosong — sistem otomatis mengabaikannya."], ["6. Simpan file dalam format .xlsx, lalu di halaman ini pilih bulan yang sesuai dan unggah file ini."], ["7. Import bersifat menimpa (upsert): jika karyawan+tanggal yang sama sudah ada jadwalnya,"], ["   jadwal lama akan digantikan dengan nilai baru dari file ini."], [""], ["Catatan:"], ["- Username yang tidak dikenali sistem akan dilewati (ditampilkan sebagai \"tidak cocok\")."], ["- Nama sheet boleh apa saja; sistem mencari sheet bernama \"Jadwal\" (tidak case-sensitive),"], ["  jika tidak ditemukan sistem memakai sheet pertama pada file."]];
-  const wsPetunjuk = XLSX.utils.aoa_to_sheet(petunjuk);
+  const nightOk = anyAreaHasNightShift(areaFilter);
+  const petunjukFinal = nightOk ? petunjuk : petunjuk.filter(r => !String(r[0] || "").includes("P  atau  Piket Malam")).map(r => [String(r[0] || "").replace("salah satu dari 3 jenis jadwal", "salah satu dari 2 jenis jadwal")]);
+  const wsPetunjuk = XLSX.utils.aoa_to_sheet(petunjukFinal);
   wsPetunjuk["!cols"] = [{
     wch: 100
   }];
@@ -20446,9 +20493,9 @@ function JadwalAdminPage() {
     }
   }, /*#__PURE__*/React.createElement(ScheduleBadge, {
     type: SCHEDULE_TYPE.MASUK
-  }), " Masuk (M) \xA0", /*#__PURE__*/React.createElement(ScheduleBadge, {
+  }), " Masuk (M) \xA0", anyAreaHasNightShift(areaFilter) && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(ScheduleBadge, {
     type: SCHEDULE_TYPE.PIKET_MALAM
-  }), " Piket Malam (P) \xA0", /*#__PURE__*/React.createElement(ScheduleBadge, {
+  }), " Piket Malam (P) \xA0"), /*#__PURE__*/React.createElement(ScheduleBadge, {
     type: SCHEDULE_TYPE.OFF
   }), " Standby On Call (S) \xA0", /*#__PURE__*/React.createElement(ScheduleBadge, {
     type: SCHEDULE_TYPE.IZIN
@@ -20830,7 +20877,7 @@ function PanduanPage() {
     React.createElement(GuideList, {
       items: [
         "Admin Area boleh mengatur lokasi presensi, checkpoint, anggota, dan tim & rute di areanya sendiri lewat Pengaturan \u2192 Checkpoint & Lokasi. Admin Area juga boleh mengatur Jadwal Kerja (import Excel), menyetujui/menolak serta menghapus data Izin, Lembur, dan Laporan Kejadian, khusus karyawan di areanya. Admin Area TIDAK bisa melihat area lain: lokasi, checkpoint, anggota, tim rute, izin, lembur, dan laporan kejadian dari area yang tidak dikelolanya tidak tampil. Hanya Super Admin yang melihat semua area.",
-        "Yang tetap hanya Super Admin: menambah/menghapus area, jam bawaan, data karyawan (ubah, hapus; menambah karyawan baru di areanya boleh dilakukan Admin Area), Hak Akses, dan Backup. Super Admin juga bisa melihat jam presensi semua area.",
+        "Yang tetap hanya Super Admin: menambah/menghapus area, jam server, data karyawan (ubah, hapus; menambah karyawan baru di areanya boleh dilakukan Admin Area), Hak Akses, dan Backup. Super Admin juga bisa melihat jam presensi semua area.",
         "Lokasi, checkpoint, atau tim yang belum punya area (termasuk Tim Manado dan Tim Minut bawaan) hanya bisa diubah Super Admin sampai dimasukkan ke sebuah area."
       ]
     })
@@ -20839,7 +20886,7 @@ function PanduanPage() {
   const statusSection = React.createElement(GuideSection, { icon: "badge-check", title: "Status Kehadiran" },
     React.createElement(GuideBadgeRow, {
       label: "Hadir", color: "var(--green)", bg: "var(--green-soft)",
-      desc: `Check-in pada atau sebelum jam batas masuk (jam bawaan pukul ${s.checkInDeadline}; tiap area bisa punya jam sendiri, diatur di Pengaturan \u2192 Jam & Presensi oleh Super Admin atau Admin Area).`
+      desc: `Check-in pada atau sebelum jam batas masuk (jam server pukul ${s.checkInDeadline}; tiap area bisa punya jam sendiri, diatur di Pengaturan \u2192 Jam & Presensi oleh Super Admin atau Admin Area).`
     }),
     React.createElement(GuideBadgeRow, {
       label: "Terlambat", color: "var(--amber)", bg: "var(--amber-soft)",
@@ -21968,8 +22015,8 @@ function SettingsPage({
   // Admin Area: hanya area aksesnya.
   const meJam = window.__activeUser;
   const jamAreaAdmin = isAreaAdmin(meJam) && !canEdit;
-  const jamTargets = [...(jamAreaAdmin ? [] : [{ id: "default", label: "Bawaan (dipakai area yang belum punya jam sendiri)" }]), ...getAreas().filter(a => !jamAreaAdmin || meJam.areaAccess.includes(a.id)).map(a => ({ id: a.id, label: a.name }))];
-  const JAM_KEYS = ["checkInDeadline", "shiftEndTime", "nightShiftStart", "nightShiftEnd"];
+  const jamTargets = [...(jamAreaAdmin ? [] : [{ id: "default", label: "Jam Server (dipakai area yang belum punya jam sendiri)" }]), ...getAreas().filter(a => !jamAreaAdmin || meJam.areaAccess.includes(a.id)).map(a => ({ id: a.id, label: a.name }))];
+  const JAM_KEYS = ["checkInDeadline", "shiftEndTime", "nightShiftStart", "nightShiftEnd", "nightShiftEnabled"];
   function jamSourceFrom(src, id) {
     const g = {};
     JAM_KEYS.forEach(k => { g[k] = src[k]; });
@@ -21990,21 +22037,23 @@ function SettingsPage({
     try {
       let next;
       if (jamAreaId === "default") {
-        if (!canEdit) throw new Error("Hanya Super Admin yang bisa mengubah jam bawaan.");
+        if (!canEdit) throw new Error("Hanya Super Admin yang bisa mengubah jam server.");
         next = await updateSettings({
           checkInDeadline: jamDraft.checkInDeadline,
           shiftEndTime: jamDraft.shiftEndTime,
           nightShiftStart: jamDraft.nightShiftStart,
-          nightShiftEnd: jamDraft.nightShiftEnd
+          nightShiftEnd: jamDraft.nightShiftEnd,
+          nightShiftEnabled: jamDraft.nightShiftEnabled !== false
         });
       } else {
         assertAreaOwned(jamAreaId);
         const jam = {};
         JAM_KEYS.forEach(k => { jam[k] = jamDraft[k]; });
+        jam.nightShiftEnabled = jamDraft.nightShiftEnabled !== false;
         next = await updateSettings({ areas: getAreas().map(a => a.id === jamAreaId ? { ...a, jam } : a) });
       }
       setSettingsState(next);
-      showToast("Jam kerja " + (jamAreaId === "default" ? "bawaan" : "area " + getAreaName(jamAreaId)) + " berhasil disimpan.");
+      showToast("Jam kerja " + (jamAreaId === "default" ? "server" : "area " + getAreaName(jamAreaId)) + " berhasil disimpan.");
     } catch (err) {
       setError(err.message || "Gagal menyimpan jam kerja ke server. Coba lagi.");
     }
@@ -22020,9 +22069,9 @@ function SettingsPage({
       }) });
       setSettingsState(next);
       setJamDraft(jamSourceFrom(next, jamAreaId));
-      showToast("Jam area " + getAreaName(jamAreaId) + " dikembalikan ke jam bawaan.");
+      showToast("Jam area " + getAreaName(jamAreaId) + " dikembalikan ke jam server.");
     } catch (err) {
-      setError(err.message || "Gagal mengembalikan jam ke bawaan.");
+      setError(err.message || "Gagal mengembalikan jam ke jam server.");
     }
   }
   function getLocations() {
@@ -22214,16 +22263,16 @@ function SettingsPage({
     style: { marginBottom: 14 }
   }, /*#__PURE__*/React.createElement("label", { className: "label" }, "Pengaturan jam untuk"), /*#__PURE__*/React.createElement("select", {
     className: "input",
-    style: { maxWidth: 360 },
+    style: { width: "100%", maxWidth: 560, textOverflow: "ellipsis" },
     value: jamAreaId,
     onChange: e => setJamAreaId(e.target.value)
   }, jamTargets.map(t => /*#__PURE__*/React.createElement("option", { key: t.id, value: t.id }, t.label))), /*#__PURE__*/React.createElement("p", {
     style: { fontSize: 12, color: "var(--t-muted)", marginTop: 4 }
-  }, jamAreaId === "default" ? "Jam bawaan dipakai oleh area yang belum punya pengaturan jam sendiri." : jamAreaObj && jamAreaObj.jam ? "Area ini memakai jam sendiri." : "Area ini belum punya jam sendiri, jadi memakai jam bawaan. Tekan Simpan untuk membuat jam khusus area ini."), jamAreaId !== "default" && jamAreaObj && jamAreaObj.jam && /*#__PURE__*/React.createElement("button", {
+  }, jamAreaId === "default" ? "Jam server dipakai oleh area yang belum punya pengaturan jam sendiri. Jamnya mengikuti zona waktu tiap area (WITA/WIB)." : jamAreaObj && jamAreaObj.jam ? "Area ini memakai jam sendiri." : "Area ini belum punya jam sendiri, jadi memakai jam server. Tekan Simpan untuk membuat jam khusus area ini."), jamAreaId !== "default" && jamAreaObj && jamAreaObj.jam && /*#__PURE__*/React.createElement("button", {
     type: "button",
     onClick: resetJamArea,
     style: { fontSize: 12, fontWeight: 600, color: "var(--accent-700)", textDecoration: "underline", marginTop: 4 }
-  }, "Kembalikan ke jam bawaan")), /*#__PURE__*/React.createElement("p", {
+  }, "Kembalikan ke jam server")), /*#__PURE__*/React.createElement("p", {
     style: {
       fontSize: 13,
       color: "var(--navy-700)",
@@ -22280,13 +22329,13 @@ function SettingsPage({
       marginBottom: 4,
       fontWeight: 600
     }
-  }, "Presensi Piket Malam"), /*#__PURE__*/React.createElement("p", {
+  }, "Presensi Piket Malam"), /*#__PURE__*/React.createElement("label", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: "var(--navy-900)", marginBottom: 10, cursor: "pointer" } }, /*#__PURE__*/React.createElement("input", { type: "checkbox", checked: jamDraft.nightShiftEnabled !== false, onChange: e => setJamDraft(d => ({ ...d, nightShiftEnabled: e.target.checked })) }), jamAreaId === "default" ? "Jam server memakai Piket Malam" : "Area ini memakai Piket Malam"), jamDraft.nightShiftEnabled === false && /*#__PURE__*/React.createElement("p", { style: { fontSize: 12.5, color: "var(--t-muted)", marginBottom: 16 } }, "Piket Malam tidak dipakai. Presensi malam dihitung sebagai Hadir/Terlambat biasa, dan pilihan Piket Malam disembunyikan dari Jadwal Kerja."), jamDraft.nightShiftEnabled !== false && /*#__PURE__*/React.createElement("p", {
     style: {
       fontSize: 13,
       color: "var(--navy-700)",
       marginBottom: 16
     }
-  }, "Presensi yang dilakukan dalam rentang waktu di bawah ini otomatis dikategorikan sebagai \"Piket Malam\" (berlaku hingga hari berikutnya)."), /*#__PURE__*/React.createElement("div", {
+  }, "Presensi yang dilakukan dalam rentang waktu di bawah ini otomatis dikategorikan sebagai \"Piket Malam\" (berlaku hingga hari berikutnya)."), jamDraft.nightShiftEnabled !== false && /*#__PURE__*/React.createElement("div", {
     className: "flex",
     style: {
       gap: 12,
@@ -22337,7 +22386,8 @@ function SettingsPage({
     const src = jamSourceFrom(getSettings(), t.id);
     const a = t.id === "default" ? null : getAreas().find(x => x.id === t.id);
     const own = t.id === "default" || !!(a && a.jam);
-    return /*#__PURE__*/React.createElement("tr", { key: t.id, style: { borderTop: "1px solid var(--line)" } }, /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0", fontWeight: 600, color: "var(--navy-900)" } }, t.id === "default" ? "Bawaan" : t.label + (a && areaTzLabel(a) ? " (" + areaTzLabel(a) + ")" : "")), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0" } }, src.checkInDeadline), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0" } }, src.shiftEndTime), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0" } }, src.nightShiftStart + " – " + src.nightShiftEnd), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 0", color: "var(--t-muted)" } }, t.id === "default" ? "Jam bawaan" : own ? "Jam khusus area" : "Mengikuti bawaan"));
+    const tzs = a && areaTzLabel(a) ? " " + areaTzLabel(a) : "";
+    return /*#__PURE__*/React.createElement("tr", { key: t.id, style: { borderTop: "1px solid var(--line)" } }, /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0", fontWeight: 600, color: "var(--navy-900)" } }, t.id === "default" ? "Jam Server" : t.label), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0" } }, src.checkInDeadline + tzs), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0" } }, src.shiftEndTime + tzs), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 10px 8px 0" } }, src.nightShiftEnabled === false ? "Tidak ada" : src.nightShiftStart + " – " + src.nightShiftEnd + tzs), /*#__PURE__*/React.createElement("td", { style: { padding: "8px 0", color: "var(--t-muted)" } }, t.id === "default" ? "Jam server" : own ? "Jam khusus area" : "Mengikuti jam server"));
   }))))), section === "checkpoint" && /*#__PURE__*/React.createElement(CheckpointSettingsTabBar, { tab: cpTab, onChange: setCpTab, areaFilter: cpAreaFilter, onAreaFilter: setCpAreaFilter }), section === "checkpoint" && cpTab === "area" && /*#__PURE__*/React.createElement(AreaSettingsCard, null), section === "checkpoint" && cpTab === "rute" && /*#__PURE__*/React.createElement(RouteTeamsSettingsCard, null), section === "checkpoint" && (cpTab === "lokasi" || cpTab === "checkpoint") && /*#__PURE__*/React.createElement("div", {
     className: "grid-2-responsive",
     style: {
@@ -22415,10 +22465,12 @@ function SettingsPage({
     style: {
       gap: 10,
       alignItems: "center",
+      flexWrap: "wrap",
       marginBottom: 12
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
+      order: 1,
       width: 28,
       height: 28,
       borderRadius: 999,
@@ -22434,7 +22486,8 @@ function SettingsPage({
   }, officeLocDisplayNo(locs, idx, cpAreaFilter)), /*#__PURE__*/React.createElement("input", {
     className: "input",
     style: {
-      flex: 1,
+      flex: "1 1 100%",
+      order: 3,
       minWidth: 0,
       textOverflow: "ellipsis"
     },
@@ -22448,6 +22501,8 @@ function SettingsPage({
     onClick: () => removeLocation(idx),
     title: "Hapus lokasi ini",
     style: {
+      order: 2,
+      marginLeft: "auto",
       color: "var(--red)",
       padding: 6,
       borderRadius: 8,
@@ -23060,8 +23115,12 @@ function AreaSettingsCard() {
           h(Icon, { name: open ? "chevron-up" : "chevron-down", size: 18 })),
         open && h("div", { style: { padding: "4px 14px 14px", borderTop: "1px solid var(--line)" } },
           h("div", { className: "flex", style: { alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginTop: 12 } },
-            h("div", null, h("label", { className: "label", style: { fontSize: 12 } }, "Nama area"),
-              h("input", { key: a.id + "|" + a.name, className: "input", style: { width: 220, fontWeight: 600 }, defaultValue: a.name, "aria-label": "Nama area", onBlur: e => { const v = e.target.value.trim(); if (v && v !== a.name) patch(a.id, { name: v }, "Nama area diperbarui."); } })),
+            h("div", { style: { display: "flex", gap: 12, flexWrap: "wrap" } },
+              h("div", null, h("label", { className: "label", style: { fontSize: 12 } }, "Nama area"),
+                h("input", { key: a.id + "|" + a.name, className: "input", style: { width: 220, fontWeight: 600 }, defaultValue: a.name, "aria-label": "Nama area", onBlur: e => { const v = e.target.value.trim(); if (v && v !== a.name) patch(a.id, { name: v }, "Nama area diperbarui."); } })),
+              h("div", null, h("label", { className: "label", style: { fontSize: 12 } }, "Awalan tiket"),
+                h("input", { key: a.id + "|tp|" + (a.ticketPrefix || ""), className: "input", style: { width: 110, fontWeight: 600, textTransform: "uppercase" }, defaultValue: a.ticketPrefix || kejadianAutoPrefixFromName(a.name), maxLength: 6, placeholder: "NIT", "aria-label": "Awalan tiket", title: "Awalan nomor tiket Laporan Kejadian untuk area ini, mis. NIT, NITA, NIB. Berlaku untuk laporan baru.", onBlur: e => { const v = kejadianCleanPrefix(e.target.value); const cur = a.ticketPrefix || kejadianAutoPrefixFromName(a.name); if (v && v !== cur) patch(a.id, { ticketPrefix: v }, "Awalan tiket diperbarui."); } }),
+                h("p", { style: { fontSize: 10.5, color: "var(--t-faint)", marginTop: 3 } }, "Untuk laporan kejadian baru"))),
             !restricted && h("button", { onClick: () => removeArea(a), "aria-label": "Hapus area", style: { color: "var(--red)", padding: 6, display: "flex", alignItems: "center", gap: 4, fontSize: 13 } }, h(Icon, { name: "trash-2", size: 16 }), " Hapus area")),
 
           h("div", { style: { marginTop: 16 } },
@@ -23985,10 +24044,12 @@ function PatrolCheckpointSettings({ areaFilter = "all" } = {}) {
     style: {
       gap: 10,
       alignItems: "center",
+      flexWrap: "wrap",
       marginBottom: 12
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
+      order: 1,
       width: 28,
       height: 28,
       borderRadius: 999,
@@ -24004,7 +24065,9 @@ function PatrolCheckpointSettings({ areaFilter = "all" } = {}) {
   }, listDisplayNo(checkpoints, idx, areaFilter)), /*#__PURE__*/React.createElement("input", {
     className: "input",
     style: {
-      flex: 1
+      flex: "1 1 100%",
+      order: 4,
+      minWidth: 0
     },
     value: cp.name,
     onChange: e => updateCheckpoint(cp.id, {
@@ -24014,6 +24077,8 @@ function PatrolCheckpointSettings({ areaFilter = "all" } = {}) {
   }), /*#__PURE__*/React.createElement("span", {
     title: "Jumlah rit (lintasan) checkpoint ini hari ini",
     style: {
+      order: 2,
+      marginLeft: "auto",
       flexShrink: 0,
       fontSize: 11,
       fontWeight: 700,
@@ -24027,6 +24092,7 @@ function PatrolCheckpointSettings({ areaFilter = "all" } = {}) {
     onClick: () => deleteCheckpoint(cp.id).catch(err => showToast(err.message || "Gagal menghapus checkpoint dari server.")),
     title: "Hapus checkpoint ini",
     style: {
+      order: 3,
       color: "var(--red)",
       padding: 6,
       borderRadius: 8,
@@ -24254,6 +24320,8 @@ function KejadianDetailModal({
   const routeCfgNow = canRoute ? teamReportCfgLoad() : null;
   const routeOpts = canRoute ? teamReportAllRoutes(routeCfgNow) : [];
   const routeActive = canRoute ? teamReportSelectedKeys(routeCfgNow, getAreaIdOfUser(k.userId)) : [];
+  // hanya jalur yang dicentang super admin untuk area pelapor; jalur yang sudah terlanjur terpilih tetap tampil agar bisa dilepas
+  const routeShown = routeOpts.filter(r => routeActive.includes(r.key) || route.keys.includes(r.key));
   async function changeRoute(key) {
     const prev = route;
     const keys = route.keys.includes(key) ? route.keys.filter(x => x !== key) : [...route.keys, key];
@@ -24288,7 +24356,7 @@ function KejadianDetailModal({
         k.category && h(DetailRow, { label: "Kategori" }, k.category),
         canRoute ? h(DetailRow, { label: "Jalur OSP" },
           h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, width: "100%" } },
-            [...route.keys.filter(kk => !routeOpts.some(r => r.key === kk)).map((kk, i) => ({ key: kk, name: route.names[route.keys.indexOf(kk)] || kk })), ...routeOpts].map(r => {
+            [...route.keys.filter(kk => !routeOpts.some(r => r.key === kk)).map((kk, i) => ({ key: kk, name: route.names[route.keys.indexOf(kk)] || kk })), ...routeShown].map(r => {
               const on = route.keys.includes(r.key);
               return h("button", { key: r.key, type: "button", disabled: routeBusy, onClick: () => changeRoute(r.key), "aria-pressed": on,
                 style: { padding: "6px 11px", borderRadius: 999, fontSize: 12, fontWeight: 600, cursor: routeBusy ? "default" : "pointer", opacity: routeBusy ? 0.6 : 1,
