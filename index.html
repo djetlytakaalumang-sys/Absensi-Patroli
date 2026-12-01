@@ -334,6 +334,9 @@ tbody tr:hover{background:rgba(0,0,0,.025);}
 .grid-6{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px;}
 @media (min-width:640px){.grid-6{grid-template-columns:repeat(3,minmax(0,1fr));}}
 @media (min-width:1280px){.grid-6{grid-template-columns:repeat(6,minmax(0,1fr));}}
+/* Area tanpa Piket Malam: kartu statistik cuma 5, jadi grid disesuaikan supaya baris penuh (tidak ada kolom kosong di kanan) */
+@media (min-width:640px){.grid-6.grid-5{grid-template-columns:repeat(6,minmax(0,1fr));}.grid-6.grid-5 > :nth-child(-n+3){grid-column:span 2;}.grid-6.grid-5 > :nth-child(n+4){grid-column:span 3;}}
+@media (min-width:1280px){.grid-6.grid-5{grid-template-columns:repeat(5,minmax(0,1fr));}.grid-6.grid-5 > :nth-child(n){grid-column:auto;}}
 @media (min-width:640px){.grid-sm-2{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}}
 
 .stat-icon{width:36px; height:36px; border-radius:10px; display:flex; align-items:center; justify-content:center; margin-bottom:12px;}
@@ -6743,6 +6746,8 @@ const I18N_DICTS = { en: {
 "Jumlah lintasan (CP) tiap karyawan melewati checkpoint — tiap kali masuk radius checkpoint dihitung 1 CP, KECUALI checkpoint yang sama dengan CP sebelumnya (harus mampir checkpoint lain dulu supaya terhitung lagi). Pilih mode Per Tanggal untuk rekap 1 hari, Per Bulan untuk melihat total per checkpoint sebulan (mis. \u201cRivaldo lewat STO Bahu berapa kali bulan ini\u201d), atau Per Hari (1 Bulan) untuk melihat semua tanggal sekaligus tanpa memilih satu per satu.":"Count of passes (CP) each employee made through a checkpoint — each time they enter a checkpoint's radius counts as 1 CP, EXCEPT the same checkpoint as the previous CP (they must stop at another checkpoint first to count again). Choose By Date to recap 1 day, By Month to see the monthly total per checkpoint (e.g. “how many times Rivaldo passed STO Bahu this month”), or By Day (1 Month) to see all dates at once without picking them one by one."
 }};
 const I18N_PAT = { en: [
+  [/^(\d+) anggota$/, (n) => n + (n === "1" ? " member" : " members")],
+  [/^(\d+) area · (\d+) karyawan sudah punya area(?: · (\d+) belum)?$/, (a, e, u) => a + (a === "1" ? " area" : " areas") + " · " + e + (e === "1" ? " employee has" : " employees have") + " an area" + (u ? " · " + u + " not yet" : "")],
   [/^(\d+) (Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember) (\d{4})$/, (d, mo, y) => d + " " + ({Januari:"January",Februari:"February",Maret:"March",April:"April",Mei:"May",Juni:"June",Juli:"July",Agustus:"August",September:"September",Oktober:"October",November:"November",Desember:"December"})[mo] + " " + y],
   [/^(\d+) notifikasi$/, (n) => n + " notifications"],
   [/^Hari ini · (.+)$/, (d) => "Today · " + d],
@@ -7794,6 +7799,157 @@ const I18N_EXTRA = {
 "(harus sama dengan username karyawan) dan kolom tanggal": "(must match the employee's username) and the date columns"
 };
 Object.keys(I18N_EXTRA).forEach(k => { if (!Object.prototype.hasOwnProperty.call(I18N_DICTS.en, k)) I18N_DICTS.en[k] = I18N_EXTRA[k]; });
+
+/* ===== Terjemahan tambahan (EN) — hasil pemeriksaan teks yang belum terterjemah ===== */
+const I18N_EXTRA2 = {
+ "Presensi hanya diterima di lokasi milik area utama dan area yang dicentang.": "Attendance is only accepted at locations of the main area and the checked areas.",
+ "Hanya data karyawan di area yang dicentang yang tampil.": "Only employee data from the checked areas is shown.",
+ "Pilih semua bulan atau bulan tertentu (berdasarkan tanggal mulai)": "Select all months or a specific month (based on start date)",
+ "Pilih semua bulan atau bulan tertentu": "Select all months or a specific month",
+ "Pilih rentang bulan: dari bulan sampai bulan": "Select month range: from month to month",
+ "Satu laporan: kehadiran tim, laporan kejadian & FO Cut, serta izin/cuti": "One report: team attendance, incident & FO Cut reports, and leave",
+ "Kosongkan sel jika belum ada jadwal untuk tanggal tersebut.": "Leave the cell empty if there is no schedule for that date.",
+ "Gagal mengambil laporan kejadian bulan tersebut dari server": "Failed to fetch that month's incident reports from the server",
+ "Gagal mengambil izin/cuti bulan tersebut dari server": "Failed to fetch that month's leave requests from the server",
+ "Gagal mengambil patroli bulan tersebut dari server": "Failed to fetch that month's patrols from the server",
+ "Tanggal mulai dan tanggal selesai wajib diisi.": "Start date and end date are required.",
+ "Nama jalur bisa diubah (Edit) atau dihapus dari daftar (Hapus).": "A route name can be changed (Edit) or removed from the list (Delete).",
+ "Belum ada data kehadiran bulan ini.": "No attendance data this month yet.",
+ "Belum ada tim rute di area ini.": "No route team in this area yet.",
+ "Lokasi tidak tercatat pada laporan ini.": "Location was not recorded on this report.",
+ "Kamu tidak punya izin untuk mengubah jalur OSP.": "You don't have permission to change OSP routes.",
+ "Belum ada skor bulan ini.": "No score this month yet.",
+ "Klik untuk menampilkan hanya jejak petugas ini": "Click to show only this officer's trail",
+ "Klik lagi untuk menampilkan semua jejak": "Click again to show all trails",
+ "OSP / jalur yang terkait (bisa lebih dari satu)": "Related OSP / routes (more than one allowed)",
+ "Gagal memuat pengaturan laporan": "Failed to load report settings",
+ "Gagal menyimpan pengaturan laporan ke server": "Failed to save report settings to the server",
+ "Catat aktivitas pihak ke-3 per jalur dan lihat siapa yang masuk": "Record third-party activity per route and see who checked in",
+ "Memuat data tanggal ini…": "Loading data for this date…",
+ "Leader hanya bisa menyimpan untuk areanya sendiri.": "Leaders can only save for their own area.",
+ "Akun ini belum punya area.": "This account has no area yet.",
+ "Leader hanya bisa membuat laporan untuk areanya sendiri.": "Leaders can only create reports for their own area.",
+ "Bisa melihat data semua area.": "Can view data from all areas.",
+ "Kalau pekerjaan sudah tidak ada lagi, batalkan lalu tekan Selesaikan.": "If the work is no longer there, cancel and then press Finish.",
+ "Pengajuan tidak disetujui; hari tersebut tetap dihitung seperti biasa.": "Request not approved; that day is counted as usual.",
+ "Checkpoint patroli milik area ini akan menjadi checkpoint umum.": "This area's patrol checkpoints will become general checkpoints.",
+ "Untuk laporan kejadian baru": "For new incident reports",
+ "Kurang dari 1 hari": "Less than 1 day",
+ "Belum ada data": "No data yet",
+ "Gagal memuat laporan harian": "Failed to load daily report",
+ "Gagal menyimpan laporan harian ke server": "Failed to save daily report to the server",
+ "IZIN/CUTI (HARI)": "LEAVE (DAYS)",
+ "Laporan PDF gagal pada tahap:": "PDF report failed at stage:",
+ "Simpan pengaturan laporan": "Save report settings",
+ "Tersimpan untuk area": "Saved for area",
+ "Jalur kabel di laporan (pilih sesuai area di atas)": "Cable routes in the report (choose according to the area above)",
+ "Rekap mencakup semua karyawan di area": "The recap covers all employees in the area",
+ "(belum dicentang di area ini)": "(not checked in this area)",
+ "Laporan kejadian baru": "New incident reports",
+ "Laporan tidak ditemukan.": "Report not found.",
+ "Gagal menyimpan jalur OSP ke server": "Failed to save OSP route to the server",
+ "Tampilkan area": "Show area",
+ "Kehadiran vs Patroli per Karyawan": "Attendance vs Patrol per Employee",
+ "Area Anda": "Your area",
+ "Tinjau Izin/Cuti": "Review Leave",
+ "Gagal menyimpan.": "Failed to save.",
+ "Belum punya area": "No area yet",
+ "Isi Laporan Harian": "Fill in Daily Report",
+ "Tambah jalur kabel baru, mis. Interlink JTN - DC": "Add a new cable route, e.g. Interlink JTN - DC",
+ "Pilihan jalur disimpan terpisah untuk tiap area.": "Route choices are saved separately for each area.",
+ "Otomatis: nama pembuat": "Automatic: creator's name",
+ "Cari nama karyawan": "Search employee name",
+ "Urutkan nama karyawan": "Sort employee names",
+ "Pilih bulan": "Select month",
+ "Belum ada nilai": "No score yet",
+ "Rincian Izin-Cuti": "Leave Details",
+ "Hari Kerja": "Working Days",
+ "Semua bulan": "All months",
+ "History Izin/Cuti": "Leave History",
+ "Zona waktu & jam kerja": "Time zone & work hours",
+ "— Pilih karyawan —": "— Select employee —",
+ "Pengajuan Lembur Baru": "New Overtime Request",
+ "Lama pengerjaan:": "Work duration:",
+ "Sudah berjalan:": "Elapsed:",
+ "Belum absen": "Not checked in",
+ "Dibuat oleh": "Created by",
+ "Rekap Kehadiran Tim": "Team Attendance Recap",
+ "Laporan Harian Tim": "Team Daily Report",
+ "Judul laporan": "Report title",
+ "Jabatan / NIK": "Position / ID",
+ "Ada lampiran": "Has attachment",
+ "· ada lampiran": "· has attachment",
+ "Menyiapkan data…": "Preparing data…",
+ "Format lama": "Old format",
+ "Belum ada": "None yet",
+ "hari kerja": "working days",
+ "hari kalender": "calendar days",
+ "skor tim": "team score",
+ "Naikkan (kolom lebih ke kiri)": "Move up (column further left)",
+ "Turunkan (kolom lebih ke kanan)": "Move down (column further right)",
+ "Logo kanan (PNG, ukuran sama dengan kiri)": "Right logo (PNG, same size as left)",
+ "Catatan jalur (tampil di bawah tabel)": "Route notes (shown below the table)",
+ "File logo tidak bisa dibaca. Pakai gambar PNG.": "The logo file could not be read. Use a PNG image.",
+ "Akunmu belum punya area akses, jadi data belum tampil. Hubungi Super Admin untuk mengatur area aksesmu.": "Your account has no area access yet, so data is not shown. Contact the Super Admin to set your area access."
+};
+Object.keys(I18N_EXTRA2).forEach(k => { if (!Object.prototype.hasOwnProperty.call(I18N_DICTS.en, k)) I18N_DICTS.en[k] = I18N_EXTRA2[k]; });
+const I18N_EXTRA3 = {
+ "Kelompokkan karyawan per area (mis. Manado, Minut). Tiap area punya lokasi presensi, jadwal, papan skor, patroli, dan laporan sendiri.": "Group employees by area (e.g. Manado, Minut). Each area has its own attendance locations, schedules, scoreboard, patrols, and reports.",
+ "Unduh data presensi, patroli, checkpoint, dan laporan kejadian sebagai file Excel — lalu, kalau mau, hapus dari server supaya tidak ikut membebani kuota baca Firestore setiap kali ada yang membuka aplikasi. Data di luar rentang tanggal ini tidak akan disentuh. Foto selfie presensi dan foto laporan kejadian tidak disertakan di file Excel (terlalu besar untuk 1 sel) — data lain seperti tanggal, nama, jam, dan lokasi tetap lengkap.": "Download attendance, patrol, checkpoint, and incident report data as an Excel file — then, if you want, delete it from the server so it no longer adds to the Firestore read quota every time someone opens the app. Data outside this date range will not be touched. Attendance selfies and incident report photos are not included in the Excel file (too large for 1 cell) — other data such as date, name, time, and location remain complete.",
+ "Atur siapa saja yang punya akses Super Admin (bisa lihat & ubah semua data), Admin (bisa lihat & unduh semua data serta menyetujui/menolak izin dan lembur, tanpa bisa mengubah pengaturan atau data lain), View Only (bisa lihat semua halaman admin tapi tidak bisa tambah/edit/hapus), dan Karyawan (hanya akses presensi & data sendiri).": "Set who has Super Admin access (can view & change all data), Admin (can view & download all data and approve/reject leave and overtime, without being able to change settings or other data), View Only (can view all admin pages but cannot add/edit/delete), and Employee (only access to attendance & own data).",
+ "Petugas yang merangkap di lebih dari 1 tim: checkpoint yang ada di rute kedua tim (mis. STO Paniki) dihitung ke kedua tim, sedangkan checkpoint yang hanya ada di rute satu tim (mis. STO Manado-Centrum) hanya dihitung ke tim itu. Checkpoint yang tidak ada di rute tim mana pun milik petugas tersebut dihitung ke semua timnya.": "Officers who serve in more than 1 team: checkpoints on both teams' routes (e.g. STO Paniki) count toward both teams, while checkpoints on only one team's route (e.g. STO Manado-Centrum) count only toward that team. Checkpoints that are not on any of the officer's teams' routes count toward all of their teams.",
+ "Bisa membuka dan mengunduh (Excel/PDF) data seperti Super Admin (di Dashboard hanya area yang diberikan ke akunnya), serta menyetujui, menolak, atau mengembalikan keputusan Izin dan Lembur. Tidak bisa mengubah pengaturan (jam, checkpoint, hak akses, backup), data karyawan, jadwal, atau menghapus data.": "Can open and download (Excel/PDF) data like a Super Admin (on the Dashboard only the areas given to the account), and approve, reject, or revert Leave and Overtime decisions. Cannot change settings (hours, checkpoints, access rights, backup), employee data, schedules, or delete data.",
+ "Setiap tanggal menjadi satu blok: petugas & jam patroli (patroli/presensi), pekerjaan pihak ke-3, laporan FO Cut & kejadian beserta fotonya, dan anggota yang izin/cuti. Tersedia dalam Excel atau PDF (model sama); halaman/sheet terakhir berisi rekap kehadiran per anggota.": "Each date becomes one block: officers & patrol hours (patrol/attendance), third-party work, FO Cut & incident reports with their photos, and members on leave. Available in Excel or PDF (same layout); the last page/sheet contains the attendance recap per member.",
+ "Tabel pengguna menampilkan Nama (dengan username di bawahnya), Jabatan, Role, Area, Leader Team, tanggal Bergabung, Status (Aktif atau Nonaktif), dan Aksi. Gunakan kolom cari (nama, username, atau jabatan), filter Role dan Status, klik judul kolom untuk mengurutkan, dan nomor halaman di bawah tabel.": "The user table shows Name (with username below), Position, Role, Area, Team Leader, Join date, Status (Active or Inactive), and Actions. Use the search box (name, username, or position), the Role and Status filters, click a column title to sort, and the page numbers below the table.",
+ "Karyawan mencatat jam lembur lewat aplikasi, lalu admin menyetujui atau menolak. Input lembur HANYA bisa dilakukan oleh karyawan untuk dirinya sendiri; admin dan akun View Only tidak bisa menginput lembur.": "Employees record overtime hours through the app, then the admin approves or rejects. Overtime can ONLY be entered by employees for themselves; admins and View Only accounts cannot enter overtime.",
+ "Di bagian paling bawah laporan, setelah tanda tangan, ada catatan kaki \"Printed by : NAMA\" (nama akun yang mengunduh, tanpa username) dan pernyataan penggunaan internal yang menyebut nama area laporan.": "At the very bottom of the report, after the signatures, there is a footnote \"Printed by : NAME\" (the account that downloaded it, without username) and an internal-use statement that mentions the report's area name.",
+ "Perbaikan otomatis di latar belakang (menyesuaikan status presensi dengan jadwal dan menutup sesi patroli yang tertinggal) tidak dijalankan dari akun View Only; perbaikan itu tetap berjalan lewat akun Admin dan Karyawan.": "Automatic background fixes (aligning attendance status with the schedule and closing leftover patrol sessions) are not run from a View Only account; those fixes still run through Admin and Employee accounts.",
+ "Kartu rekap di bawah tabel menampilkan total jam lembur disetujui dan berapa kali lembur tiap karyawan pada bulan itu. Hanya lembur berstatus Disetujui yang dihitung.": "The recap card below the table shows the total approved overtime hours and the number of overtimes per employee that month. Only overtime with Approved status is counted.",
+ "Checkpoint yang dihitung diambil dari 2 sumber sekaligus (dijumlah, bukan pilih salah satu): checklist sesi itu sendiri, DAN catatan CP/rit di tanggal yang sama — supaya checkpoint yang sempat tercatat lewat rit tapi tidak masuk checklist sesi tetap dihargai.": "Counted checkpoints are taken from 2 sources at once (added together, not either/or): the session's own checklist, AND CP/pass records on the same date — so checkpoints recorded via a pass but missing from the session checklist are still credited.",
+ "Jam patroli di laporan selalu tertulis Mulai 08:00 dan Selesai 17:00 untuk semua jalur dan semua tanggal.": "The patrol hours in the report are always written as Start 08:00 and End 17:00 for all routes and all dates.",
+ "Kolom Gambar sudah tidak ada. Kolom laporan: No, Tanggal, Kondisi BMH, kolom tiap jalur, Keterangan, Petugas, dan Paraf (nama pembuat laporan).": "The Image column no longer exists. Report columns: No, Date, BMH Condition, one column per route, Notes, Officer, and Initials (name of the report creator).",
+ "Kalau satu jalur punya 2 item atau lebih (pekerjaan pihak ke-3 dan/atau FO Cut), kolom jalur menampilkan daftar bernomor, mis. \"1. Pekerjaan pihak ke-3 (hari ke-14)\" dan \"2. FO Cut (hari ke-1)\". Satu laporan boleh dikaitkan ke beberapa jalur sekaligus, sehingga muncul di kolom semua jalur itu.": "If a route has 2 or more items (third-party work and/or FO Cut), the route column shows a numbered list, e.g. \"1. Third-party work (day 14)\" and \"2. FO Cut (day 1)\". One report can be linked to several routes at once, so it appears in the columns of all those routes.",
+ "Logo PNG: pilih \"Logo kiri\" dan \"Logo kanan\" di form. Keduanya tampil sama besar di samping judul (PDF dan Excel); tombol \"Hapus\" membuangnya. Klik Simpan agar logo tersimpan untuk area itu.": "PNG logo: choose \"Left logo\" and \"Right logo\" in the form. Both appear the same size beside the title (PDF and Excel); the \"Delete\" button removes it. Click Save so the logo is saved for that area.",
+ "Browser hanya mengizinkan suara setelah halaman disentuh. Setelah membuka aplikasi, ketuk atau klik halaman sekali supaya nada alarm bisa berbunyi; jika bunyi terblokir, muncul petunjuk di atas kartu darurat. Besar bunyi mengikuti volume HP/laptop, jadi pastikan volumenya tidak dimatikan.": "Browsers only allow sound after the page is touched. After opening the app, tap or click the page once so the alarm tone can play; if sound is blocked, a hint appears above the emergency card. Volume follows the phone/laptop volume, so make sure it is not muted.",
+ "Catat harian: tidak ada / ada pekerjaan pihak ke-3 per jalur, dan lihat siapa yang masuk atau tidak.": "Daily record: no / there is third-party work per route, and see who checked in or not.",
+ "Tinjau pengajuan izin/cuti dari karyawan dan lihat history izin serta total hari per karyawan.": "Review leave requests from employees and see leave history and total days per employee.",
+ "6. Simpan file dalam format .xlsx, lalu di halaman ini pilih bulan yang sesuai dan unggah file ini.": "6. Save the file in .xlsx format, then on this page choose the matching month and upload this file.",
+ "Import bersifat menimpa: kalau karyawan + tanggal yang sama sudah punya jadwal, jadwal lama diganti dengan isi file.": "Import overwrites: if the same employee + date already has a schedule, the old schedule is replaced with the file's content.",
+ "Kamu tidak bisa mengubah role akunmu sendiri, dan harus selalu ada minimal 1 akun Super Admin yang aktif.": "You cannot change your own account's role, and there must always be at least 1 active Super Admin account.",
+ "Cukup SATU checkpoint lain di antaranya — tidak perlu melewati semua checkpoint. Pengecekan berlaku per petugas per hari (tanggal mengikuti zona waktu perangkat: WITA untuk NIT, WIB untuk NITA dan NIB); besoknya mulai dari awal.": "Only ONE other checkpoint in between is enough — you do not have to pass all checkpoints. The check applies per officer per day (date follows the device time zone: WITA for NIT, WIB for NITA and NIB); the next day starts from scratch.",
+ "Daftar jalur untuk area ini ditetapkan oleh super admin dan tidak bisa diubah oleh Leader.": "The route list for this area is set by the super admin and cannot be changed by the Leader.",
+ "5. Untuk bulan dengan kurang dari 31 hari (mis. Februari, April), biarkan kolom tanggal yang": "5. For months with fewer than 31 days (e.g. February, April), leave the date columns that",
+ "Tinjau pengajuan lembur dari karyawan dan lihat history lembur serta total jam per karyawan.": "Review overtime requests from employees and see overtime history and total hours per employee.",
+ "Akun Leader ini belum punya area. Minta admin menetapkan area di Pengaturan → Area.": "This Leader account has no area yet. Ask an admin to set the area in Settings → Area.",
+ "Judul, lokasi, header, catatan jalur, penanda tangan & dibuat oleh tersimpan per area dan bisa diedit kapan saja.": "Title, location, header, route notes, signatories & created by are saved per area and can be edited at any time.",
+ "Sebagai Leader Team, Anda bisa mengedit & mengunduh laporan (Excel/PDF) untuk area": "As a Team Leader, you can edit & download reports (Excel/PDF) for the area",
+ "4. Kolom 1, 2, 3, ... 31 mewakili tanggal pada bulan yang akan diimpor. Isi tiap sel dengan": "4. Columns 1, 2, 3, ... 31 represent the dates of the month to be imported. Fill each cell with",
+ "salah satu dari 3 jenis jadwal berikut (boleh kode huruf atau nama lengkap, tidak membedakan huruf besar/kecil):": "one of 3 schedule types below (letter code or full name, case-insensitive):",
+ "- M  atau  Masuk              -> karyawan wajib presensi shift normal pada tanggal tsb": "- M  or  Masuk              -> employee must attend the normal shift on that date",
+ "PDF diatur otomatis agar sekitar 5 tanggal muat dalam satu halaman dan kolom jalur mengisi lebar halaman; ukuran huruf menyesuaikan isi.": "The PDF is automatically arranged so about 5 dates fit on one page and the route columns fill the page width; font size adjusts to the content.",
+ "Yang dihapus: lintasan yang BERTURUT-TURUT di checkpoint yang sama (per petugas per hari). Lintasan PERTAMA di tiap rangkaian dipertahankan. Pola A, A, B, B, A menjadi A, B, A; pola selang-seling seperti A, B, A tidak disentuh.": "What is deleted: CONSECUTIVE passes at the same checkpoint (per officer per day). The FIRST pass in each sequence is kept. The pattern A, A, B, B, A becomes A, B, A; alternating patterns like A, B, A are not touched.",
+ "Akunmu belum punya area akses, jadi data lembur belum tampil. Hubungi Super Admin untuk mengatur area aksesmu.": "Your account has no area access yet, so overtime data is not shown. Contact the Super Admin to set your area access.",
+ "Jalur yang dicentang menjadi kolom di laporan (Excel & PDF) dan di form Laporan Harian. Urutan daftar = urutan kolom di laporan; pindahkan dengan tombol ▲ ▼.": "Checked routes become columns in the report (Excel & PDF) and in the Daily Report form. List order = column order in the report; move them with the ▲ ▼ buttons.",
+ "7. Import bersifat menimpa (upsert): jika karyawan+tanggal yang sama sudah ada jadwalnya,": "7. Import overwrites (upsert): if the same employee+date already has a schedule,",
+ "Karyawan mengajukan izin atau cuti lewat aplikasi, lalu admin yang menyetujui atau menolak.": "Employees request leave through the app, then the admin approves or rejects.",
+ "Teks \"Printed by\" di bawah laporan (kosong = otomatis: nama akun pencetak - jabatan; boleh diisi mis. RIVALDO WALEAN - NIK 123456)": "\"Printed by\" text below the report (empty = automatic: printing account's name - position; can be filled in, e.g. RIVALDO WALEAN - NIK 123456)",
+ "- S  atau  Standby On Call    -> karyawan standby on call / libur pada tanggal tsb (tidak dianggap alpha)": "- S  or  Standby On Call    -> employee is standby on call / off on that date (not counted as absent)",
+ "- Username yang tidak dikenali sistem akan dilewati (ditampilkan sebagai \"tidak cocok\").": "- Usernames not recognized by the system will be skipped (shown as \"no match\").",
+ "(pilih anggota + urutan checkpoint). Kalau admin belum pernah mengatur, sistem memakai konfigurasi bawaan berikut (dicocokkan dari nama depan karyawan):": "(choose members + checkpoint order). If the admin has never set this, the system uses the following default configuration (matched from the employee's first name):",
+ "2. Kolom \"Username\" harus PERSIS SAMA dengan username karyawan yang terdaftar di sistem.": "2. The \"Username\" column must be EXACTLY THE SAME as the username of the employee registered in the system.",
+ "melebihi jumlah hari di bulan itu tetap kosong — sistem otomatis mengabaikannya.": "beyond the number of days in that month stay empty — the system ignores them automatically.",
+ "18:00 – 21:30 = 3 jam 30 menit (3,50 jam). 22:00 – 02:00 = 4 jam, karena lewat tengah malam.": "18:00 – 21:30 = 3 hours 30 minutes (3.50 hours). 22:00 – 02:00 = 4 hours, because it passes midnight.",
+ "Jangan membuka aplikasi dari dalam WhatsApp/Instagram; salin tautannya lalu buka langsung di Chrome atau Safari.": "Do not open the app from inside WhatsApp/Instagram; copy the link and open it directly in Chrome or Safari.",
+ "Karyawan lapangan bisa dikelompokkan jadi tim, masing-masing dengan rute checkpoint sendiri. Diatur lewat": "Field employees can be grouped into teams, each with its own checkpoint route. Set via",
+ "- Nama sheet boleh apa saja; sistem mencari sheet bernama \"Jadwal\" (tidak case-sensitive),": "- The sheet name can be anything; the system looks for a sheet named \"Jadwal\" (case-insensitive),",
+ "Menu samping bisa di-scroll sendiri kalau layar pendek; profil Anda tetap menempel di bawah.": "The side menu can scroll on its own if the screen is short; your profile stays pinned at the bottom.",
+ "17 hari Hadir tepat waktu (100), 2 hari Terlambat 16–30 menit (80), 1 hari Alpa (0):": "17 days Present on time (100), 2 days Late 16–30 minutes (80), 1 day Absent (0):",
+ "Bunyi diblokir browser — ketuk / klik di mana saja pada halaman untuk mengaktifkan.": "Sound is blocked by the browser — tap / click anywhere on the page to enable it.",
+ "Akun ini tidak akan bisa login sampai diaktifkan lagi. Data presensi & patroli tetap tersimpan.": "Account will not be able to log in until activated again. Attendance & patrol data remain stored.",
+ "Foto dan seluruh riwayat update ikut terhapus. Tindakan ini tidak bisa dibatalkan.": "Photos and the entire update history will also be deleted. This action cannot be undone.",
+ "Rit PERTAMA di tiap rangkaian checkpoint yang sama dipertahankan; sisanya dihapus permanen dari database dan tidak bisa dikembalikan.": "The FIRST pass in each sequence of the same checkpoint is kept; the rest are permanently deleted from the database and cannot be restored."
+};
+Object.keys(I18N_EXTRA3).forEach(k => { if (!Object.prototype.hasOwnProperty.call(I18N_DICTS.en, k)) I18N_DICTS.en[k] = I18N_EXTRA3[k]; });
 const _i18nPhraseIdx = {};
 const _i18nPhraseCache = {};
 function _i18nPhraseIndex(lang) {
@@ -15373,7 +15529,7 @@ function AdminDashboard({
     onChange: setAreaFilter,
     scopeIds: dashScope
   }), /*#__PURE__*/React.createElement("div", {
-    className: "grid-6",
+    className: "grid-6" + (anyAreaHasNightShift(areaFilter) || pikMalamToday > 0 ? "" : " grid-5"),
     style: {
       marginBottom: 20
     }
