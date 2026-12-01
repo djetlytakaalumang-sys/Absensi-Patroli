@@ -18768,6 +18768,7 @@ function KejadianPage() {
   const [busyId, setBusyId] = useState(null);
   const [sortMode, setSortMode] = useState("status");
   const [typeFilter, setTypeFilter] = useState("all"); // "all" | "darurat" | "biasa"
+  const [routeFilter, setRouteFilter] = useState("all"); // "all" | "__none" | nama jalur OSP
   const [detailId, setDetailId] = useState(null);
   const [areaFilter, setAreaFilter] = useState("all");
   const all = useMemo(() => getKejadianReports().filter(k => inNotifScope(k.userId, user) && userInArea(k.userId, areaFilter)), [store.kejadian, store.records, store.settings, areaFilter]);
@@ -18786,7 +18787,14 @@ function KejadianPage() {
   }
   const detailK = detailId ? all.find(x => x.id === detailId) || null : null;
   const baruCount = all.filter(k => k.status === KEJADIAN_STATUS.BARU).length;
-  const filtered = typeFilter === "darurat" ? all.filter(k => k.darurat) : typeFilter === "biasa" ? all.filter(k => !k.darurat) : all;
+  // daftar jalur OSP yang ada di laporan (untuk filter), lengkap dengan jumlah laporannya
+  const routeOptions = (() => {
+    const m = new Map(); let none = 0;
+    all.forEach(k => { const ns = kejadianRouteNameList(k); if (!ns.length) none++; ns.forEach(n => m.set(n, (m.get(n) || 0) + 1)); });
+    return { list: [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "id", { numeric: true })), none };
+  })();
+  const byType = typeFilter === "darurat" ? all.filter(k => k.darurat) : typeFilter === "biasa" ? all.filter(k => !k.darurat) : all;
+  const filtered = routeFilter === "all" ? byType : routeFilter === "__none" ? byType.filter(k => !kejadianRouteNameList(k).length) : byType.filter(k => kejadianRouteNameList(k).includes(routeFilter));
   const aktif = sortKejadianReports(filtered.filter(k => k.status === KEJADIAN_STATUS.BARU || k.status === KEJADIAN_STATUS.DITANGANI), sortMode);
   const selesai = sortKejadianReports(filtered.filter(k => k.status === KEJADIAN_STATUS.SELESAI), sortMode);
   const list = tab === "aktif" ? aktif : tab === "selesai" ? selesai : sortKejadianReports(filtered, sortMode);
@@ -18955,7 +18963,15 @@ function KejadianPage() {
       padding: "6px 10px",
       fontSize: 12
     }
-  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa")))), list.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement("label", {
+    className: "flex",
+    style: { alignItems: "center", gap: 6, fontSize: 12, color: "var(--t-faint)" }
+  }, "Jalur OSP", /*#__PURE__*/React.createElement("select", {
+    className: "input",
+    value: routeFilter,
+    onChange: e => setRouteFilter(e.target.value),
+    style: { width: "auto", maxWidth: 220, padding: "6px 10px", fontSize: 12 }
+  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Jalur"), routeOptions.list.map(([n, c]) => /*#__PURE__*/React.createElement("option", { key: n, value: n }, n + " (" + c + ")")), routeOptions.none ? /*#__PURE__*/React.createElement("option", { value: "__none" }, "Tanpa jalur (" + routeOptions.none + ")") : null))), list.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 40,
