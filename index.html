@@ -5750,128 +5750,81 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
     orientation: "landscape"
   });
   const ui = nitPdfChrome(doc, { title: "Laporan Kejadian Patroli", lines: [`Dibuat pada ${new Date().toLocaleString("id-ID")}${filterLabel ? " \u00b7 Status: " + filterLabel : ""} \u00b7 ${reports.length} tiket \u00b7 Urutan: terlama ke terbaru`] });
-  const ticketCell = k => [k.ticketId || "-", k.title || "", [k.category, KEJADIAN_PRIORITY_LABEL[k.priority] ? "Prioritas " + KEJADIAN_PRIORITY_LABEL[k.priority] : ""].filter(Boolean).join(" \u00b7 "), kejadianRouteNamesText(k) ? "Jalur OSP: " + kejadianRouteNamesText(k) : ""].filter(Boolean).join("\n");
-  // Tabel 9 kolom seperti semula. Riwayat Penanganan yang panjang dipecah per kelompok update (batas tinggi
-  // baris), dan SETIAP baris lanjutan mengulang info tiket (tiket, tanggal, waktu, pelapor, status, darurat,
-  // lokasi) — jadi tidak ada kolom kosong. Baris tidak pernah terpotong di tengah halaman (rowPageBreak).
-  const HIST_COL_W = 67; // mm, harus sama dengan columnStyles[8]
-  const MAX_LINES = 20; // batas tinggi satu baris riwayat
-  doc.setFontSize(7); // font tabel 7pt supaya minimal 2 tiket muat per halaman
-  const linesOf = txt => doc.splitTextToSize(pdfSafeText(txt), HIST_COL_W - 5).length;
-  const body = [];
-  // Urutan: yang belum selesai dulu, lalu yang selesai; di tiap kelompok dari yang PALING LAMA dimulai ke yang terbaru.
+  // Kolom sama dengan tabel di halaman Laporan Kejadian: Tiket, Pelapor, Tanggal Lapor, Mulai, Selesai, Progress, Status, Jalur OSP, Laporan.
+  // Satu laporan = satu baris dengan tinggi tetap, jadi tiap halaman memuat ROWS_PER_PAGE laporan (isi yang panjang dipotong "...").
+  // Riwayat Penanganan menampilkan update TERAKHIR yang muat; riwayat lengkap ada di aplikasi / Excel.
+  const ROWS_PER_PAGE = 4;
+  const PAD = 1.5, HEAD_H = 7.5;
+  const colW = [8, 24, 22, 20, 20, 20, 20, 18, 24, 48, 45]; // total 269 mm = lebar halaman A4 landscape - margin
+  const rowH = Math.floor((doc.internal.pageSize.getHeight() - ui.startY - 26 - HEAD_H - 1) / ROWS_PER_PAGE * 10) / 10;
+  const MAXL = Math.max(4, Math.floor((rowH - 2 * PAD - 0.4) / 2.9)); // jumlah baris teks 7pt yang muat di satu baris tabel
+  doc.setFont("helvetica", "normal"); doc.setFontSize(7);
+  const wrap = (txt, col) => doc.splitTextToSize(pdfSafeText(txt), colW[col] - 2 * PAD);
+  const fit = (txt, col, max) => { // potong ke max baris, beri "..." di ujung
+    const ln = wrap(txt, col);
+    if (ln.length <= max) return ln;
+    const out = ln.slice(0, max);
+    out[max - 1] = out[max - 1].replace(/\s*\S{0,3}$/, "") + "...";
+    return out;
+  };
+  const dt = iso => iso ? formatDateShortID(todayDateStrWITA(new Date(iso))) + "\n" + formatClock(new Date(iso)) : "-";
   const isDone = k => k.status === KEJADIAN_STATUS.SELESAI;
+  // Urutan: yang belum selesai dulu, lalu yang selesai; di tiap kelompok dari yang PALING LAMA dimulai ke yang terbaru.
   const ordered = [...reports].sort((a, b) => (isDone(a) ? 1 : 0) - (isDone(b) ? 1 : 0) || new Date(a.createdAt) - new Date(b.createdAt));
-  const todayStr = todayDateStrWITA(new Date());
-  ordered.forEach((k, ki) => {
-    const fill = ki % 2 === 0 ? [255, 255, 255] : [244, 246, 249];
+  const histCell = k => {
     const items = kejadianHistoryItems(k);
-    const chunks = [];
-    // Update dikelompokkan per hari: judul tanggal, lalu update hari itu (hanya jam). Kalau satu hari
-    // terpotong ke baris berikutnya, judul harinya diulang dengan tanda "(lanjutan)".
-    const dayHeader = (day, cont) => "-- " + kejadianDayLabel(day) + (cont ? " (lanjutan)" : "") + " --";
-    let cur = {
-        lines: [],
-        count: 0
-      },
-      curLines = 1,
-      lastDay = null,
-      cont = false;
-    items.forEach(it => {
-      const text = it.clock + "  " + it.body;
-      const need = linesOf(text) + (it.day !== lastDay ? 1 : 0);
-      if (cur.count && curLines + need > MAX_LINES) {
-        chunks.push(cur);
-        cur = {
-          lines: [],
-          count: 0
-        };
-        curLines = 1;
-        cont = it.day === lastDay;
-        lastDay = null;
-      }
-      if (it.day !== lastDay) {
-        cur.lines.push(dayHeader(it.day, cont));
-        curLines++;
-        lastDay = it.day;
-        cont = false;
-      }
-      cur.lines.push(text);
-      cur.count++;
-      curLines += linesOf(text);
-    });
-    if (cur.count) chunks.push(cur);
-    if (!chunks.length) chunks.push({
-      lines: [],
-      count: 0
-    });
-    let done = 0;
-    chunks.forEach((chunk, ci) => {
-      const hist = chunk.count ? `Riwayat Penanganan (update ${done + 1}-${done + chunk.count} dari ${items.length})\n` + chunk.lines.join("\n") : "-";
-      done += chunk.count;
-      const first = ci === 0;
-      const startDay = todayDateStrWITA(new Date(k.createdAt));
-      const lastItem = items.length ? items[items.length - 1] : null;
-      const endDay = isDone(k) ? (k.finishedAt ? todayDateStrWITA(new Date(k.finishedAt)) : (lastItem && lastItem.day) || todayStr) : todayStr;
-      const mulaiCell = ["Mulai:", formatDateShortID(startDay) + " " + formatClock(new Date(k.createdAt)), "", isDone(k) ? "Lama pengerjaan:" : "Sudah berjalan:", kejadianDurasiLabel(startDay, endDay), "", "Update terakhir:", lastItem && lastItem.day ? formatDateShortID(lastItem.day) + " " + lastItem.clock : "Belum ada update"].join("\n");
-      const row = [String(ki + 1), first ? ticketCell(k) : `${k.ticketId || "-"}\n(lanjutan riwayat)`, mulaiCell, k.userName, KEJADIAN_STATUS_LABEL[k.status] || k.status, k.darurat ? "Ya" : "Tidak", k.note, k.address || "-", hist];
-      body.push(row.map(c => ({
-        content: pdfSafeText(c),
-        styles: {
-          fillColor: fill
-        }
-      })));
-    });
+    if (!items.length) return "-";
+    const build = from => {
+      const out = []; let lastDay = null;
+      items.slice(from).forEach(it => {
+        if (it.day !== lastDay) { out.push("-- " + kejadianDayLabel(it.day) + " --"); lastDay = it.day; }
+        fit(it.clock + "  " + it.body, 10, 3).forEach(l => out.push(l));
+      });
+      return out;
+    };
+    let from = 0, lines = build(0);
+    while (from < items.length - 1 && lines.length + 1 > MAXL) { from++; lines = build(from); }
+    if (lines.length + 1 > MAXL) lines = lines.slice(lines.length - (MAXL - 1));
+    const shown = items.length - from;
+    return (shown < items.length ? "Update terakhir (" + shown + " dari " + items.length + ")" : "Riwayat (" + items.length + " update)") + "\n" + lines.join("\n");
+  };
+  const laporanCell = k => {
+    const meta = [k.category, KEJADIAN_PRIORITY_LABEL[k.priority] ? "Prioritas " + KEJADIAN_PRIORITY_LABEL[k.priority] : ""].filter(Boolean).join(" \u00b7 ");
+    const title = k.title ? fit(k.title, 9, 2) : [];
+    const metaL = meta ? fit(meta, 9, 1) : [];
+    const loc = k.address ? fit("Lokasi: " + k.address, 9, 2) : [];
+    const noteMax = Math.max(1, MAXL - title.length - metaL.length - loc.length);
+    return [...title, ...metaL, ...fit(k.note || "-", 9, noteMax), ...loc].join("\n");
+  };
+  const body = ordered.map((k, ki) => {
+    const fill = ki % 2 === 0 ? [255, 255, 255] : [244, 246, 249];
+    const pr = kejadianProgressInfo(k);
+    const baru = k.status === KEJADIAN_STATUS.BARU;
+    const row = [
+      String(ki + 1),
+      k.ticketId || "-",
+      k.userName || "-",
+      dt(k.createdAt),
+      baru ? "-" : dt(pr.startIso || k.createdAt),
+      pr.finished ? dt(pr.endIso || k.finishedAt) : baru ? "-" : "On progress",
+      pr.pill.join("") + (pr.nUpdate ? "\n" + pr.nUpdate + " update" : ""),
+      (KEJADIAN_STATUS_LABEL[k.status] || k.status) + (k.darurat ? "\nDARURAT" : ""),
+      kejadianRouteNameList(k).join("\n") || "-",
+      laporanCell(k),
+      histCell(k)
+    ];
+    return row.map(c => ({ content: pdfSafeText(c), styles: { fillColor: fill, minCellHeight: rowH } }));
   });
   doc.autoTable({
     startY: ui.startY,
     margin: ui.margin,
     didDrawPage: ui.didDrawPage,
-    head: [["No", "Tiket", "Mulai & Durasi", "Pelapor", "Status", "Darurat", "Kronologi", "Lokasi", "Riwayat Penanganan"]],
+    head: [["No", "Tiket", "Pelapor", "Tgl Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Laporan", "Riwayat Penanganan"]],
     body,
     rowPageBreak: "avoid",
-    styles: {
-      fontSize: 7,
-      cellPadding: 2,
-      lineColor: [214, 220, 229],
-      lineWidth: 0.1
-    },
-    headStyles: {
-      fillColor: [15, 27, 51],
-      textColor: 255,
-      fontStyle: "bold",
-      fontSize: 8,
-      overflow: "visible"
-    },
-    columnStyles: {
-      0: {
-        cellWidth: 10
-      },
-      1: {
-        cellWidth: 30
-      },
-      2: {
-        cellWidth: 30
-      },
-      3: {
-        cellWidth: 20
-      },
-      4: {
-        cellWidth: 16
-      },
-      5: {
-        cellWidth: 17
-      },
-      6: {
-        cellWidth: 51
-      },
-      7: {
-        cellWidth: 28
-      },
-      8: {
-        cellWidth: HIST_COL_W
-      }
-    }
+    styles: { fontSize: 7, cellPadding: PAD, lineColor: [214, 220, 229], lineWidth: 0.1, overflow: "linebreak", valign: "top" },
+    headStyles: { fillColor: [15, 27, 51], textColor: 255, fontStyle: "bold", fontSize: 8, overflow: "visible", minCellHeight: HEAD_H },
+    columnStyles: Object.fromEntries(colW.map((w, i) => [i, { cellWidth: w }]))
   });
   ui.finish();
   doc.save(`${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.pdf`);
