@@ -5745,11 +5745,11 @@ function nitPdfChrome(doc, o) {
     }
   };
 }
-function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filterLabel = "") {
+function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filterLabel = "", areaLabel = "") {
   const doc = new jspdf.jsPDF({
     orientation: "landscape"
   });
-  const ui = nitPdfChrome(doc, { title: "Laporan Kejadian Patroli", lines: [`Dibuat pada ${new Date().toLocaleString("id-ID")}${filterLabel ? " \u00b7 Status: " + filterLabel : ""} \u00b7 ${reports.length} tiket \u00b7 Urutan: terlama ke terbaru`] });
+  const ui = nitPdfChrome(doc, { title: "Laporan Kejadian Patroli" + (areaLabel ? " \u2013 " + areaLabel : ""), lines: [`Dibuat pada ${new Date().toLocaleString("id-ID")}${filterLabel ? " \u00b7 Status: " + filterLabel : ""} \u00b7 ${reports.length} tiket \u00b7 Urutan: terlama ke terbaru`] });
   // Kolom sama dengan tabel di halaman Laporan Kejadian: Tiket, Pelapor, Tanggal Lapor, Mulai, Selesai, Progress, Status, Jalur OSP, Laporan.
   // Satu laporan = satu baris dengan tinggi tetap, jadi tiap halaman memuat ROWS_PER_PAGE laporan (isi yang panjang dipotong "...").
   // Riwayat Penanganan menampilkan update TERAKHIR yang muat; riwayat lengkap ada di aplikasi / Excel.
@@ -18999,9 +18999,11 @@ function KejadianPage() {
       window.alert(mode === "selesai" ? "Belum ada laporan kejadian yang selesai." : mode === "belum" ? "Tidak ada laporan kejadian yang belum selesai." : "Belum ada laporan kejadian.");
       return;
     }
-    const prefix = mode === "selesai" ? "laporan-kejadian-selesai" : mode === "belum" ? "laporan-kejadian-belum-selesai" : "laporan-kejadian";
-    const label = mode === "selesai" ? "Sudah selesai" : mode === "belum" ? "Belum selesai (Baru & Diproses)" : "Semua status";
-    exportKejadianToPDF(list, prefix, label);
+    const areaName = areaFilter !== "all" ? (getAreaName(areaFilter) || "") : "";
+    const areaSlug = areaName ? "-" + areaName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : "";
+    const prefix = (mode === "selesai" ? "laporan-kejadian-selesai" : mode === "belum" ? "laporan-kejadian-belum-selesai" : "laporan-kejadian") + areaSlug;
+    const label = (mode === "selesai" ? "Sudah selesai" : mode === "belum" ? "Belum selesai (Baru & Diproses)" : "Semua status");
+    exportKejadianToPDF(list, prefix, label, areaName || "All Area");
   }
   const detailK = detailId ? all.find(x => x.id === detailId) || null : null;
   const baruCount = all.filter(k => k.status === KEJADIAN_STATUS.BARU).length;
@@ -19128,7 +19130,7 @@ function KejadianPage() {
   }, /*#__PURE__*/React.createElement(Button, {
     variant: "outline",
     size: "sm",
-    onClick: () => exportKejadianToExcel(all)
+    onClick: () => exportKejadianToExcel(all, "laporan-kejadian" + (areaFilter !== "all" && getAreaName(areaFilter) ? "-" + getAreaName(areaFilter).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""))
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "file-spreadsheet",
     size: 15
