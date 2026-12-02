@@ -18914,7 +18914,11 @@ function kejadianProgressInfoRaw(k) {
 
   const sd = kejadianDay(startIso) || kejadianDay(k.createdAt);
 
-  const ed = endIso ? kejadianDay(endIso) : today;
+  // Laporan SELESAI tanpa waktu selesai (data lama): jangan pakai hari ini (angka hari ikut bertambah tiap hari).
+  // Pakai waktu entri riwayat terakhir, lalu waktu diproses, lalu waktu dilapor.
+  const lastTl = tl.length ? tl[tl.length - 1].time : null;
+  const finishedFallbackDay = kejadianDay(lastTl || k.handledAt || k.createdAt) || sd;
+  const ed = endIso ? kejadianDay(endIso) : (k.status === KEJADIAN_STATUS.SELESAI ? finishedFallbackDay : today);
 
   const diff = kejadianDaysBetween(sd, ed);
 
