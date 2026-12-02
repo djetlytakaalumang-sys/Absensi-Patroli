@@ -18918,23 +18918,32 @@ function kejadianProgressInfoRaw(k) {
   const diff = kejadianDaysBetween(sd, ed);
 
   const nUpdate = tl.filter(r => r.type === "update").length;
+  const meta = { sd, ed, nUpdate, finished: k.status === KEJADIAN_STATUS.SELESAI };
 
   const tone = n => n >= 7 ? { bg: "var(--red-soft)", fg: "var(--red)" } : n >= 3 ? { bg: "var(--amber-soft)", fg: "var(--amber)" } : { bg: "var(--green-soft)", fg: "var(--green)" };
 
-  if (k.status === KEJADIAN_STATUS.SELESAI) return { days: diff + 1, pill: [diff + 1, " hari"], sub: ["Selesai ", formatDateShortID(ed)], ...{ bg: "var(--green-soft)", fg: "var(--green)" } };
+  if (k.status === KEJADIAN_STATUS.SELESAI) return { ...meta, days: diff + 1, pill: [diff + 1, " hari"], sub: ["Selesai ", formatDateShortID(ed)], ...{ bg: "var(--green-soft)", fg: "var(--green)" } };
 
   if (k.status === KEJADIAN_STATUS.BARU) {
 
     const ageD = kejadianDaysBetween(kejadianDay(k.createdAt), today);
 
-    return { days: ageD, pill: ["Belum diproses"], sub: ageD === 0 ? ["Dilapor hari ini"] : ["Dilapor ", ageD, " hari lalu"], ...(ageD >= 1 ? { bg: "var(--red-soft)", fg: "var(--red)" } : { bg: "var(--amber-soft)", fg: "var(--amber)" }) };
+    return { ...meta, days: ageD, pill: ["Belum diproses"], sub: ageD === 0 ? ["Dilapor hari ini"] : ["Dilapor ", ageD, " hari lalu"], ...(ageD >= 1 ? { bg: "var(--red-soft)", fg: "var(--red)" } : { bg: "var(--amber-soft)", fg: "var(--amber)" }) };
 
   }
 
-  return { days: diff + 1, pill: ["Hari ke-", diff + 1], sub: ["Mulai ", formatDateShortID(sd)].concat(nUpdate ? [" · ", nUpdate, " update"] : []), ...tone(diff + 1) };
+  return { ...meta, days: diff + 1, pill: ["Hari ke-", diff + 1], sub: ["Mulai ", formatDateShortID(sd)].concat(nUpdate ? [" · ", nUpdate, " update"] : []), ...tone(diff + 1) };
 
 }
 
+// Dua baris keterangan progres: "Mulai <tanggal> · N update" dan "Selesai <tanggal>" (atau "Selesai: On progress" kalau belum selesai)
+function kejadianProgressLines(k) {
+  const pr = kejadianProgressInfo(k);
+  const baru = k.status === KEJADIAN_STATUS.BARU;
+  const l1 = (baru ? "Dilapor: " : "Mulai: ") + formatDateShortID(pr.sd) + (pr.nUpdate ? " \u00b7 " + pr.nUpdate + " update" : "");
+  const l2 = pr.finished ? "Selesai: " + formatDateShortID(pr.ed) : baru ? "Selesai: Belum diproses" : "Selesai: On progress"; // kolom Status tetap "Diproses"
+  return [l1, l2].filter(Boolean);
+}
 // Lencana lama progres ("Hari ke-3", "5 hari" kalau sudah selesai) untuk kartu & detail laporan kejadian.
 // Laporan baru yang belum diproses hanya menampilkan lencana kalau sudah lewat dari hari dilaporkan ("Dilapor 2 hari lalu").
 function kejadianProgressBadge(k) {
@@ -18961,7 +18970,7 @@ function KejadianTableRow({ k, canEdit, busy, onOpen, onRemove }) {
         h("div", { style: { fontWeight: 700, overflowWrap: "anywhere", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, k.title || String(k.note || "").split("\n")[0].slice(0, 80) || "-"),
         kejadianTicketChips(k),
         h("div", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, kejadianLastUpdateLine(k))))),
-    h("td", { style: { whiteSpace: "nowrap" } }, h("span", { style: { display: "inline-block", padding: "3px 12px", borderRadius: 999, fontSize: 12, fontWeight: 700, background: pr.bg, color: pr.fg } }, pr.pill.map((x, i) => h("span", { key: i }, x))), h("div", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4 } }, pr.sub.map((x, i) => h("span", { key: i }, x)))),
+    h("td", { style: { whiteSpace: "nowrap" } }, h("span", { style: { display: "inline-block", padding: "3px 12px", borderRadius: 999, fontSize: 12, fontWeight: 700, background: pr.bg, color: pr.fg } }, pr.pill.map((x, i) => h("span", { key: i }, x))), h("div", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 4, lineHeight: 1.5 } }, kejadianProgressLines(k).map((x, i) => h("div", { key: i }, x)))),
     h("td", null, h("div", { className: "flex", style: { gap: 6, flexWrap: "wrap", alignItems: "center" } }, h("span", { className: `badge ${KEJADIAN_STATUS_CLASS[k.status]}` }, KEJADIAN_STATUS_LABEL[k.status]), kejadianContinueBadge(k))),
     h("td", { style: { whiteSpace: "nowrap" } }, h("div", { className: "flex", style: { gap: 6, alignItems: "center" } },
       h("button", { type: "button", className: "ot-act", title: "Lihat detail laporan", onClick: onOpen }, h(Icon, { name: "chevron-right", size: 15 })),
@@ -19195,10 +19204,7 @@ function KejadianPage() {
         hh("span", null, "data"))),
     hh("div", { className: "ot-tools-r" },
       hh("div", { className: "ot-search" }, hh("span", null, hh(Icon, { name: "search", size: 15 })),
-        hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })),
-      hh("div", { className: "ot-view" },
-        hh("button", { type: "button", className: view === "table" ? "on" : "", title: "Tampilan tabel", "aria-label": "Tampilan tabel", onClick: () => setView("table") }, hh(Icon, { name: "list", size: 16 })),
-        hh("button", { type: "button", className: view === "cards" ? "on" : "", title: "Tampilan kartu", "aria-label": "Tampilan kartu", onClick: () => setView("cards") }, hh(Icon, { name: "layout-grid", size: 16 }))))), searched.length === 0 ? /*#__PURE__*/React.createElement("div", {
+        hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })))), searched.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 40,
@@ -24952,7 +24958,7 @@ function KejadianDetailModal({
       h("div", { style: { marginTop: 10 } },
         h(DetailRow, { label: "Pelapor" }, k.userName || "-"),
         h(DetailRow, { label: "Waktu lapor" }, detailDateTime(k.createdAt)),
-        (() => { const pr = kejadianProgressInfo(k); return h(DetailRow, { label: k.status === KEJADIAN_STATUS.SELESAI ? "Lama progres" : "Progres" }, h("span", { style: { fontWeight: 700, color: pr.fg } }, pr.pill.join("")), " \u00b7 " + pr.sub.join("")); })(),
+        (() => { const pr = kejadianProgressInfo(k); return h(DetailRow, { label: k.status === KEJADIAN_STATUS.SELESAI ? "Lama progres" : "Progres" }, h("span", { style: { fontWeight: 700, color: pr.fg } }, pr.pill.join("")), " \u00b7 " + kejadianProgressLines(k).join(" \u00b7 ")); })(),
         canRoute ? h(DetailRow, { label: "Kategori" },
           h("div", { style: { width: "100%" } },
             h("select", { value: cat, disabled: catBusy, onChange: e => changeCategory(e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid var(--slate-mist)", fontSize: 14, background: "#fff", color: "var(--navy-900)" } },
