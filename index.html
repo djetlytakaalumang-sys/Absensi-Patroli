@@ -865,6 +865,20 @@ html[data-theme="dark"] .kj-btn{background:#232833;color:#e6e9ef;border-color:#f
 .ot-view button{width:32px; height:30px; border-radius:9px; display:flex; align-items:center; justify-content:center; color:var(--t-muted); background:none;}
 .ot-view button.on{background:var(--accent-600); color:#fff;}
 .ot-wrap{overflow-x:auto;}
+.ot-hf th{padding-top:0 !important; font-weight:400 !important; text-transform:none !important; letter-spacing:0 !important; vertical-align:top; background:inherit;}
+.ot-hf .hf{display:block; width:100%; min-width:0; max-width:170px; margin:0 0 4px; padding:5px 8px; font-size:11px; font-weight:500; border-radius:8px;}
+.ot-hf .hf.on{border-color:var(--accent-600); background:var(--accent-50,#eef6ff);}
+/* Halaman Laporan Kejadian di HP: filter 2 kolom, statistik 2 kolom, pencarian selebar layar */
+@media (max-width:640px){
+  .kj-filters{display:grid !important; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px !important;}
+  .kj-filters > label{flex-direction:column; align-items:stretch !important; gap:3px !important; min-width:0;}
+  .kj-filters > label select, .kj-filters > label input{width:100% !important; max-width:none !important; min-width:0;}
+  .kj-filters > button{grid-column:1 / -1; justify-self:start;}
+  .ot-stats{grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;}
+  .ot-stat .n{font-size:24px; margin-top:6px;}
+  .ot-tools-l, .ot-tools-r{width:100%;}
+  .ot-search{min-width:0; width:100%;}
+}
 .ot-tbl{width:100%; min-width:780px; border-collapse:separate; border-spacing:0; font-size:13px;}
 .ot-tbl th{text-align:left; font-weight:600; color:var(--navy-800); padding:10px 12px; white-space:nowrap;}
 .ot-tbl td{padding:12px; color:var(--navy-900); vertical-align:middle;}
@@ -889,6 +903,13 @@ html[data-theme="dark"] .pn-root{--pn-track:rgba(255,255,255,.09);}
 .pn-right{gap:18px;}
 .pn-top2{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px;}
 .pn-card{padding:20px; border-radius:16px;}
+.pn-filter{display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:14px;}
+.pn-filter-search{position:relative; flex:1 1 200px; min-width:180px;}
+.pn-filter-search input{padding:9px 12px 9px 36px; font-size:13px;}
+.pn-filter-search span{position:absolute; left:12px; top:50%; transform:translateY(-50%); color:#8a949e; display:flex; pointer-events:none;}
+.pn-filter-sel{width:auto; padding:9px 12px; font-size:13px;}
+.pn-filter-dir{border:1px solid var(--line); background:#fff; border-radius:12px; padding:9px 12px; font-size:13px; cursor:pointer; color:var(--navy-900);}
+.pn-filter-count{font-size:12px; color:var(--t-muted); margin-left:auto;}
 .pn-head{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px;}
 .pn-head h2{font-size:17px; font-weight:700; color:var(--navy-900);}
 .pn-hero{background:linear-gradient(160deg,#0b6e65,#06534d); color:#fff; border-radius:16px; padding:22px;}
@@ -3738,7 +3759,7 @@ function kejadianTicketLine(k) {
     h("span", { title: "Nomor tiket", style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: 13, fontWeight: 800, letterSpacing: "0.02em", color: "var(--navy-900)", background: "var(--slate-mist)", border: "1px solid var(--line)", borderRadius: 8, padding: "2px 8px", whiteSpace: "nowrap" } }, k.ticketId)));
   if (routes.length) rows.push(h("div", { key: "r", className: "flex", style: { alignItems: "center", gap: 6, flexWrap: "wrap" } },
     h("span", { style: { fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--t-faint)" } }, "Jalur OSP"),
-    routes.map((r, i) => h("span", { key: i, title: "Jalur OSP", style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: 13, fontWeight: 800, letterSpacing: "0.02em", color: "var(--navy-900)", background: "var(--slate-mist)", border: "1px solid var(--line)", borderRadius: 8, padding: "2px 8px", overflowWrap: "anywhere" } }, r))));
+    routes.map((r, i) => h("span", { key: i, title: "Jalur OSP", style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: 13, fontWeight: 800, letterSpacing: "0.02em", color: "var(--navy-900)", background: "var(--slate-mist)", border: "1px solid var(--line)", borderRadius: 8, padding: "2px 8px", whiteSpace: "nowrap", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" } }, r))));
   return h("div", { style: { display: "flex", flexDirection: "column", gap: 5, marginTop: 6 } }, rows);
 }
 // Chip kategori + prioritas (null untuk laporan lama yang tidak punya)
@@ -3826,6 +3847,15 @@ function KejadianDateFilter({ label, value, onChange }) {
   return React.createElement("label", { className: "flex", style: { alignItems: "center", gap: 6, fontSize: 12, color: "var(--t-faint)" } },
     label,
     React.createElement("input", { type: "date", className: "input", value, onChange: e => onChange(e.target.value), style: { width: "auto", padding: "5px 10px", fontSize: 12 } }));
+}
+function KejadianHeaderSelect({ value, onChange, allLabel, options }) {
+  const cur = options.some(o => o[0] === value) ? value : "all";
+  return React.createElement("select", { className: "input hf" + (cur !== "all" ? " on" : ""), value: cur, title: allLabel, "aria-label": allLabel, onChange: e => onChange(e.target.value) },
+    React.createElement("option", { value: "all" }, allLabel),
+    options.map(o => React.createElement("option", { key: o[0], value: o[0] }, o[1])));
+}
+function KejadianHeaderDate({ value, onChange, title }) {
+  return React.createElement("input", { type: "date", className: "input hf" + (value ? " on" : ""), value, title, "aria-label": title, onChange: e => onChange(e.target.value) });
 }
 const KEJADIAN_DURATION_FILTERS = [["1-2", "1\u20132 hari"], ["3-6", "3\u20136 hari"], ["7+", "7 hari atau lebih"], ["14+", "14 hari atau lebih"], ["30+", "30 hari atau lebih"]];
 function kejadianDurationOk(k, f) {
@@ -18591,6 +18621,12 @@ function LeaveRequestsPage({ onChanged }) {
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
   const [exportFmt, setExportFmt] = useState(null);
+  const [userF, setUserF] = useState("all");
+  const [crFrom, setCrFrom] = useState("");
+  const [crTo, setCrTo] = useState("");
+  const [stFrom, setStFrom] = useState("");
+  const [enTo, setEnTo] = useState("");
+  const [durF, setDurF] = useState("all");
   useStoreSync();
   const scoped = useMemo(() => getLeaveRequests().filter(l => inNotifScope(l.userId, user)), [refreshKey, store.leaves, store.settings, store.users]);
   const inArea = useMemo(() => scoped.filter(l => userInAreaData(l.userId, areaFilter)), [scoped, areaFilter, store.users]);
@@ -18634,7 +18670,26 @@ function LeaveRequestsPage({ onChanged }) {
       else exportLeaveToExcel(sel, monthKey);
     } catch (err) { setError("Gagal membuat file " + (fmt === "pdf" ? "PDF" : "Excel") + ": " + (err && err.message || err)); }
   }
-  const filtered = tab === "all" ? inArea : inArea.filter(l => l.status === tab);
+  // Filter per kolom (baris filter di bawah judul tabel)
+  const reporterOpts = (() => { const m = new Map(); inArea.forEach(l => { if (l.userId && !m.has(l.userId)) m.set(l.userId, l.userName || "-"); }); return [...m.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]))); })();
+  const colOk = l => {
+    if (userF !== "all" && l.userId !== userF) return false;
+    const cd = l.createdAt ? String(l.createdAt).slice(0, 10) : "";
+    if (crFrom && (!cd || cd < crFrom)) return false;
+    if (crTo && (!cd || cd > crTo)) return false;
+    if (stFrom && (!l.startDate || l.startDate < stFrom)) return false;
+    if (enTo && (!l.endDate || l.endDate > enTo)) return false;
+    if (durF !== "all") {
+      const d = leaveWeekdayCount(l);
+      if (durF === "1" && d !== 1) return false;
+      if (durF === "2-3" && (d < 2 || d > 3)) return false;
+      if (durF === "4+" && d < 4) return false;
+    }
+    return true;
+  };
+  const anyColF = userF !== "all" || !!crFrom || !!crTo || !!stFrom || !!enTo || durF !== "all" || tab !== "all";
+  const resetColF = () => { setUserF("all"); setCrFrom(""); setCrTo(""); setStFrom(""); setEnTo(""); setDurF("all"); setTab("all"); setPage(1); };
+  const filtered = (tab === "all" ? inArea : inArea.filter(l => l.status === tab)).filter(colOk);
   const qn = q.trim().toLowerCase();
   const searched = qn ? filtered.filter(l => String(l.userName || "").toLowerCase().includes(qn) || String(l.reason || "").toLowerCase().includes(qn)) : filtered;
   const sorted = [...searched].sort((x, y) => String(y.createdAt || "").localeCompare(String(x.createdAt || "")));
@@ -18677,12 +18732,22 @@ function LeaveRequestsPage({ onChanged }) {
         h("div", { className: "ot-tools-r" },
           h("div", { className: "ot-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
             h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => { setQ(e.target.value); setPage(1); } })))),
-      sorted.length === 0 ? h("div", { style: { padding: "36px 12px", textAlign: "center" } },
-        h("p", { style: { color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada pengajuan pada kategori ini.")) :
       h("div", { className: "ot-wrap" },
         h("table", { className: "ot-tbl" },
-          h("thead", null, h("tr", null, ["Karyawan", "Diajukan", "Mulai", "Selesai", "Durasi", "Alasan", "Status", "Aksi"].map(c => h("th", { key: c }, c)))),
-          h("tbody", null, pageItems.map(lv => h(LeaveTableRow, {
+          h("thead", null, h("tr", null, ["Karyawan", "Diajukan", "Mulai", "Selesai", "Durasi", "Alasan", "Status", "Aksi"].map(c => h("th", { key: c }, c))),
+            // Baris filter per kolom
+            h("tr", { className: "ot-hf" },
+              h("th", { key: "f-kar" }, h(KejadianHeaderSelect, { value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua karyawan", options: reporterOpts })),
+              h("th", { key: "f-dia" },
+                h(KejadianHeaderDate, { value: crFrom, title: "Diajukan dari tanggal", onChange: v => { setCrFrom(v); setPage(1); } }),
+                h(KejadianHeaderDate, { value: crTo, title: "Diajukan sampai tanggal", onChange: v => { setCrTo(v); setPage(1); } })),
+              h("th", { key: "f-mul" }, h(KejadianHeaderDate, { value: stFrom, title: "Mulai dari tanggal", onChange: v => { setStFrom(v); setPage(1); } })),
+              h("th", { key: "f-sel" }, h(KejadianHeaderDate, { value: enTo, title: "Selesai sampai tanggal", onChange: v => { setEnTo(v); setPage(1); } })),
+              h("th", { key: "f-dur" }, h(KejadianHeaderSelect, { value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua durasi", options: [["1", "1 hari"], ["2-3", "2\u20133 hari"], ["4+", "4 hari atau lebih"]] })),
+              h("th", { key: "f-als" }),
+              h("th", { key: "f-sta" }, h(KejadianHeaderSelect, { value: tab, onChange: v => { setTab(v); setPage(1); }, allLabel: "Semua status", options: [["pending", "Menunggu"], ["approved", "Disetujui"], ["rejected", "Ditolak"]] })),
+              h("th", { key: "f-aks" }, anyColF ? h("button", { type: "button", onClick: resetColF, style: { fontSize: 11, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset") : null))),
+          h("tbody", null, sorted.length === 0 ? h("tr", null, h("td", { colSpan: 8, style: { padding: "36px 12px", textAlign: "center", color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada pengajuan pada kategori ini.")) : pageItems.map(lv => h(LeaveTableRow, {
             key: lv.id, lv, empTotal: recapMap[lv.userId], canDecide, canRemove: canEdit, busy: busyId === lv.id,
             onDecide: (d, note) => doDecide(lv, d, note),
             onRevoke: () => doRevoke(lv),
@@ -18835,10 +18900,10 @@ function MyKejadianItem({ k, user }) {
   const canAct = (k.userId === user.id || (isTeamLeader(user) && getAreaIdOfUser(k.userId) === getAreaIdOfUser(user.id))) && k.status !== KEJADIAN_STATUS.SELESAI;
   const placeholder = open === "update" ? "Perkembangan terbaru, mis. penggalian selesai, menunggu material" : open === "selesai" ? "Catatan penyelesaian (opsional)" : "Catatan proses (opsional), mis. sudah dikoordinasikan dengan PIC";
   return h("div", { style: { padding: "10px 12px", borderRadius: 10, background: "var(--slate-mist)" } },
-    h("div", { className: "flex", style: { alignItems: "center", gap: 12 } },
+    h("div", { className: "flex", style: { alignItems: "center", gap: 12, rowGap: 8, flexWrap: "wrap" } },
       k.photo ? h("img", { src: k.photo, alt: "", style: { width: 40, height: 40, borderRadius: 8, objectFit: "cover", flexShrink: 0 } })
         : h("div", { style: { width: 40, height: 40, borderRadius: 8, background: "var(--slate-mist)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 } }, h(Icon, { name: "file-text", size: 16 })),
-      h("div", { style: { flex: 1, minWidth: 0 } },
+      h("div", { style: { flex: "1 1 170px", minWidth: 0 } },
         h("p", { style: { fontSize: 13, fontWeight: 600, color: "var(--navy-900)", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" } }, kejadianTitle(k)),
         kejadianTicketLine(k),
         h("p", { style: { fontSize: 11, color: "var(--t-faint)", marginTop: 3 } }, formatDateShortID(k.createdAt.slice(0, 10)), " \u00b7 ", formatClock(new Date(k.createdAt)), k.darurat ? " \u00b7 Darurat" : "", k.userId !== user.id ? " \u00b7 Pelapor: " + k.userName : ""),
@@ -18847,6 +18912,19 @@ function MyKejadianItem({ k, user }) {
         kejadianProgressBadge(k),
         kejadianContinueBadge(k),
         h("span", { className: `badge ${KEJADIAN_STATUS_CLASS[k.status]}` }, KEJADIAN_STATUS_LABEL[k.status]))),
+    // Ringkasan Mulai / Selesai / Progress (sama dengan tabel & kartu di halaman Laporan Kejadian)
+    (() => {
+      const pr = kejadianProgressInfo(k);
+      const baru = k.status === KEJADIAN_STATUS.BARU;
+      const lbl = { fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--t-faint)" };
+      const val = { fontSize: 12, fontWeight: 700, color: "var(--navy-900)", marginTop: 2 };
+      const sub = { fontSize: 11, color: "var(--t-muted)" };
+      const cell = (label, main, subText) => h("div", { style: { minWidth: 0 } }, h("div", { style: lbl }, label), h("div", { style: val }, main), subText ? h("div", { style: sub }, subText) : null);
+      return h("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, marginTop: 10, padding: "8px 10px", borderRadius: 10, background: "var(--page-bg, #fff)" } },
+        cell("Mulai", baru ? "-" : formatDateShortID(pr.sd), !baru && pr.startIso ? formatClock(new Date(pr.startIso)) : null),
+        cell("Selesai", pr.finished ? formatDateShortID(pr.ed) : baru ? "-" : "On progress", pr.finished && pr.endIso ? formatClock(new Date(pr.endIso)) : null),
+        cell("Progress", pr.pill.join(""), pr.nUpdate ? pr.nUpdate + " update" : null));
+    })(),
     k.title ? h("p", { style: { fontSize: 12, color: "var(--t-muted)", marginTop: 8, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, k.note) : null,
     h("div", { style: { marginTop: 8 } },
       h("button", { type: "button", onClick: () => setShowDetail(true), style: { background: "none", border: "none", color: "var(--accent-700)", fontSize: 12, fontWeight: 600, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 6 } }, h(Icon, { name: "eye", size: 14 }), "Lihat detail")),
@@ -19014,7 +19092,14 @@ function KejadianPage() {
   const [dateTo, setDateTo] = useState("");
   const [detailId, setDetailId] = useState(null);
   const [areaFilter, setAreaFilter] = useState("all");
-  const [view, setView] = useState("table"); // "table" | "cards"
+  const [view, setView] = useState(() => (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 900px)").matches) ? "cards" : "table"); // "table" | "cards" (HP/tablet kecil: kartu, layar lebar: tabel)
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const mq = window.matchMedia("(max-width: 900px)");
+    const on = e => setView(e.matches ? "cards" : "table");
+    if (mq.addEventListener) mq.addEventListener("change", on); else mq.addListener(on);
+    return () => { if (mq.removeEventListener) mq.removeEventListener("change", on); else mq.removeListener(on); };
+  }, []);
   const [q, setQ] = useState("");
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
@@ -19203,7 +19288,7 @@ function KejadianPage() {
     hh("div", { className: "card ot-stat" }, hh("div", { className: "t" }, "Diproses"), hh("div", { className: "n", style: { color: "var(--amber)" } }, diprosesCount), hh("div", { className: "s" }, "Sedang ditangani")),
     hh("div", { className: "card ot-stat" }, hh("div", { className: "t" }, "Selesai"), hh("div", { className: "n", style: { color: "var(--green)" } }, selesaiCount), hh("div", { className: "s" }, "Sudah tuntas"))),
   hh("div", { className: "ot-tabs scrollbar-none" }, TABS.map(t => hh("button", { key: t.key, type: "button", onClick: () => { setTab(t.key); setPage(1); }, className: "ot-tab" + (tab === t.key ? " on" : "") }, t.label, hh("span", { className: "ot-badge", style: tabBadge[t.key] }, tabCount[t.key])))), /*#__PURE__*/React.createElement("div", {
-    className: "flex",
+    className: "flex kj-filters",
     style: {
       gap: 12,
       flexWrap: "wrap",
@@ -19213,7 +19298,7 @@ function KejadianPage() {
   }, /*#__PURE__*/React.createElement(KejadianSortSelect, {
     value: sortMode,
     onChange: setSortMode
-  }), /*#__PURE__*/React.createElement("label", {
+  }), ...(view === "cards" ? [/*#__PURE__*/React.createElement("label", {
     className: "flex",
     style: {
       alignItems: "center",
@@ -19230,14 +19315,14 @@ function KejadianPage() {
       padding: "6px 10px",
       fontSize: 12
     }
-  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: routeOptions, value: routeFilter, onChange: setRouteFilter }), React.createElement(KejadianFilterSelect, { label: "Kategori", value: catF, onChange: v => { setCatF(v); setPage(1); }, allLabel: "Semua Kategori", options: KEJADIAN_CATEGORIES.map(c => [c, c]) }), React.createElement(KejadianFilterSelect, { label: "Prioritas", value: prioF, onChange: v => { setPrioF(v); setPage(1); }, allLabel: "Semua Prioritas", options: [["tinggi", "Tinggi"], ["sedang", "Sedang"], ["rendah", "Rendah"]] }), React.createElement(KejadianFilterSelect, { label: "Pelapor", value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua Pelapor", options: reporterOptions }), React.createElement(KejadianFilterSelect, { label: "Lama progres", value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua Lama", options: KEJADIAN_DURATION_FILTERS }), React.createElement(KejadianDateFilter, { label: "Dari tanggal", value: dateFrom, onChange: v => { setDateFrom(v); setPage(1); } }), React.createElement(KejadianDateFilter, { label: "Sampai", value: dateTo, onChange: v => { setDateTo(v); setPage(1); } }), anyFilter ? React.createElement("button", { type: "button", onClick: resetFilters, style: { fontSize: 12, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset filter") : null), hh("div", { className: "ot-tools" },
+  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: routeOptions, value: routeFilter, onChange: setRouteFilter }), React.createElement(KejadianFilterSelect, { label: "Kategori", value: catF, onChange: v => { setCatF(v); setPage(1); }, allLabel: "Semua Kategori", options: KEJADIAN_CATEGORIES.map(c => [c, c]) }), React.createElement(KejadianFilterSelect, { label: "Prioritas", value: prioF, onChange: v => { setPrioF(v); setPage(1); }, allLabel: "Semua Prioritas", options: [["tinggi", "Tinggi"], ["sedang", "Sedang"], ["rendah", "Rendah"]] }), React.createElement(KejadianFilterSelect, { label: "Pelapor", value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua Pelapor", options: reporterOptions }), React.createElement(KejadianFilterSelect, { label: "Lama progres", value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua Lama", options: KEJADIAN_DURATION_FILTERS }), React.createElement(KejadianDateFilter, { label: "Dari tanggal", value: dateFrom, onChange: v => { setDateFrom(v); setPage(1); } }), React.createElement(KejadianDateFilter, { label: "Sampai", value: dateTo, onChange: v => { setDateTo(v); setPage(1); } }), anyFilter ? React.createElement("button", { type: "button", onClick: resetFilters, style: { fontSize: 12, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset filter") : null] : [])), hh("div", { className: "ot-tools" },
     hh("div", { className: "ot-tools-l" },
       hh("label", { className: "ot-show" }, hh("span", null, "Tampilkan"),
         hh("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } }, [10, 25, 50].map(n => hh("option", { key: n, value: n }, n))),
         hh("span", null, "data"))),
     hh("div", { className: "ot-tools-r" },
       hh("div", { className: "ot-search" }, hh("span", null, hh(Icon, { name: "search", size: 15 })),
-        hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })))), searched.length === 0 ? /*#__PURE__*/React.createElement("div", {
+        hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })))), searched.length === 0 && view === "cards" ? /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 40,
@@ -19278,6 +19363,19 @@ function KejadianPage() {
             k.title && h("p", { style: { fontSize: 16, fontWeight: 700, color: "var(--navy-900)", marginTop: 4, lineHeight: 1.3, overflowWrap: "anywhere" } }, k.title)),
           k.photo ? h("img", { src: k.photo, alt: "", style: { width: 44, height: 44, borderRadius: "50%", objectFit: "cover", flexShrink: 0 } }) : h("div", { style: { width: 44, height: 44, borderRadius: "50%", background: "var(--slate-mist)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 } }, h(Icon, { name: "file-text", size: 18, style: { color: "var(--t-faint)" } }))),
         h("div", { style: { marginTop: 4 } }, kejadianTicketChips(k)),
+        // Ringkasan Mulai / Selesai / Progress (sama dengan kolom di tabel)
+        (() => {
+          const pr = kejadianProgressInfo(k);
+          const baru = k.status === KEJADIAN_STATUS.BARU;
+          const lbl = { fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--t-faint)" };
+          const val = { fontSize: 12, fontWeight: 700, color: "var(--navy-900)", marginTop: 2 };
+          const sub = { fontSize: 11, color: "var(--t-muted)" };
+          const cell = (label, main, subText) => h("div", { style: { minWidth: 0 } }, h("div", { style: lbl }, label), h("div", { style: val }, main), subText ? h("div", { style: sub }, subText) : null);
+          return h("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, marginTop: 10, padding: "8px 10px", borderRadius: 12, background: "var(--slate-mist)" } },
+            cell("Mulai", baru ? "-" : formatDateShortID(pr.sd), !baru && pr.startIso ? formatClock(new Date(pr.startIso)) : null),
+            cell("Selesai", pr.finished ? formatDateShortID(pr.ed) : baru ? "-" : "On progress", pr.finished && pr.endIso ? formatClock(new Date(pr.endIso)) : null),
+            cell("Progress", pr.pill.join(""), pr.nUpdate ? pr.nUpdate + " update" : null));
+        })(),
         h("p", { style: { fontSize: 13, color: "var(--t-muted)", marginTop: 10, whiteSpace: expanded ? "pre-wrap" : "normal", overflow: expanded ? "visible" : "hidden", display: expanded ? "block" : "-webkit-box", WebkitLineClamp: expanded ? undefined : 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere" } }, k.note)),
       h("div", { className: "flex", style: { alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", padding: "10px 8px 4px" } },
         h("div", { style: { minWidth: 0, flex: 1, marginTop: -6 } }, !expanded && kejadianLastUpdateLine(k)),
@@ -19294,8 +19392,29 @@ function KejadianPage() {
   })) : hh("div", { className: "card ot-panel" },
     hh("div", { className: "ot-wrap" },
       hh("table", { className: "ot-tbl", style: { minWidth: 1080 } },
-        hh("thead", null, hh("tr", null, ["Tiket", "Pelapor", "Tanggal Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Laporan", "Aksi"].map(c => hh("th", { key: c }, c)))),
-        hh("tbody", null, pageItems.map(k => hh(KejadianTableRow, {
+        hh("thead", null, hh("tr", null, ["Tiket", "Pelapor", "Tanggal Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Laporan", "Detail"].map(c => hh("th", { key: c }, c))),
+          // Baris filter per kolom
+          hh("tr", { className: "ot-hf" },
+            hh("th", { key: "f-tiket" }),
+            hh("th", { key: "f-pelapor" },
+              hh(KejadianHeaderSelect, { value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua pelapor", options: reporterOptions }),
+              hh(KejadianHeaderSelect, { value: typeFilter, onChange: v => { setTypeFilter(v); setPage(1); }, allLabel: "Semua jenis", options: [["darurat", "Darurat"], ["biasa", "Biasa"]] })),
+            hh("th", { key: "f-tgl" },
+              hh(KejadianHeaderDate, { value: dateFrom, title: "Dari tanggal", onChange: v => { setDateFrom(v); setPage(1); } }),
+              hh(KejadianHeaderDate, { value: dateTo, title: "Sampai tanggal", onChange: v => { setDateTo(v); setPage(1); } })),
+            hh("th", { key: "f-mulai" }),
+            hh("th", { key: "f-selesai" }),
+            hh("th", { key: "f-progress" },
+              hh(KejadianHeaderSelect, { value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua lama", options: KEJADIAN_DURATION_FILTERS })),
+            hh("th", { key: "f-status" }),
+            hh("th", { key: "f-jalur" },
+              routeOptions && routeOptions.length ? hh(KejadianHeaderSelect, { value: routeFilter, onChange: v => { setRouteFilter(v); setPage(1); }, allLabel: "Semua jalur", options: routeOptions.map(r => [r.key, r.name]) }) : null),
+            hh("th", { key: "f-laporan" },
+              hh(KejadianHeaderSelect, { value: catF, onChange: v => { setCatF(v); setPage(1); }, allLabel: "Semua kategori", options: KEJADIAN_CATEGORIES.map(c => [c, c]) }),
+              hh(KejadianHeaderSelect, { value: prioF, onChange: v => { setPrioF(v); setPage(1); }, allLabel: "Semua prioritas", options: [["tinggi", "Tinggi"], ["sedang", "Sedang"], ["rendah", "Rendah"]] })),
+            hh("th", { key: "f-aksi" },
+              anyFilter ? hh("button", { type: "button", onClick: resetFilters, style: { fontSize: 11, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset") : null))),
+        hh("tbody", null, searched.length === 0 ? hh("tr", null, hh("td", { colSpan: 10, style: { padding: "36px 12px", textAlign: "center", color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada laporan pada kategori atau jenis ini.")) : pageItems.map(k => hh(KejadianTableRow, {
           key: k.id, k, canEdit, busy: busyId === k.id,
           onOpen: () => setDetailId(k.id),
           onRemove: () => removeKejadian(k)
@@ -20244,6 +20363,9 @@ function PenilaianAdminPage() {
   const [loadingMonth, setLoadingMonth] = useState(null);
   const [monthLoadError, setMonthLoadError] = useState("");
   const [q, setQ] = useState("");
+  const [gradeF, setGradeF] = useState("all");
+  const [sortKey, setSortKey] = useState("rank");
+  const [sortDir, setSortDir] = useState("asc");
   // Bulan yang dipilih bebas (bisa tahun lalu), sedangkan data presensi live hanya ~90 hari terakhir
   // (lihat initFirestore) — kalau bulan di luar jendela itu, ambil dulu sekali-ambil dari server.
   const cutoffDateStr = useMemo(() => todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000)), []);
@@ -20282,7 +20404,21 @@ function PenilaianAdminPage() {
   const compareData = rows.map(r => ({ name: r.userName.split(" ")[0], Kehadiran: r.attendance ?? 0, Patroli: r.patrol ?? 0 }));
   const qn = q.trim().toLowerCase();
   const topRows = rows.filter(r => r.rank === 1 && r.total != null); // kartu kiri: hanya peringkat 1
-  const shown = qn ? rows.filter(r => String(r.userName || "").toLowerCase().includes(qn)) : rows;
+  const effSortKey = (sortKey === "pikMalam" && !nightOn) ? "rank" : sortKey; // kolom Piket Malam disembunyikan -> jangan urut berdasarkan itu
+  const sortVal = (r, k) => k === "name" ? String(r.userName || "").toLowerCase() : k === "rank" ? r.rank : ["hadir", "terlambat", "pikMalam", "alpha", "izin"].includes(k) ? (r.breakdown ? r.breakdown[k] : null) : r[k];
+  let shown = rows.filter(r => (!qn || String(r.userName || "").toLowerCase().includes(qn)) && (gradeF === "all" || scoreGrade(r.total).label === gradeF));
+  if (effSortKey !== "rank" || sortDir !== "asc") shown = [...shown].sort((a, b) => {
+    const x = sortVal(a, effSortKey), y = sortVal(b, effSortKey);
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    const c = typeof x === "string" ? x.localeCompare(y, "id") : x - y;
+    return sortDir === "asc" ? c : -c;
+  });
+  const filterActive = !!qn || gradeF !== "all" || effSortKey !== "rank" || sortDir !== "asc";
+  const resetTblFilter = () => { setQ(""); setGradeF("all"); setSortKey("rank"); setSortDir("asc"); };
+  const SORT_COLS = { "No": "rank", "Karyawan": "name", "Hadir": "hadir", "Terlambat": "terlambat", "Piket Malam": "pikMalam", "Alpa": "alpha", "Izin": "izin", "Kehadiran": "attendance", "Patroli": "patrol", "Skor Total": "total" };
+  const clickSort = k => { if (sortKey === k) setSortDir(d => d === "asc" ? "desc" : "asc"); else { setSortKey(k); setSortDir(k === "rank" || k === "name" ? "asc" : "desc"); } };
   const { BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, ResponsiveContainer, CartesianGrid } = Recharts;
   const tip = { borderRadius: 10, border: "1px solid var(--line)", fontSize: 12, boxShadow: "0 8px 24px rgba(28,20,24,.1)" };
   const panelHead = (title, right) => h("div", { className: "pn-head" }, h("h2", null, title), right || null);
@@ -20384,10 +20520,21 @@ function PenilaianAdminPage() {
 
         h("div", { className: "card pn-card pn-table" },
           panelHead("Papan Peringkat", h(Button, { variant: "outline", size: "sm", onClick: () => exportPenilaianToPDF(rows, monthKey) }, h(Icon, { name: "download", size: 14 }), " Export")),
-          shown.length === 0 ? h("p", { style: { color: "var(--t-faint)", fontSize: 14, textAlign: "center", padding: "24px 0" } }, "Tidak ada data karyawan.") :
+          h("div", { className: "pn-filter" },
+            h("div", { className: "pn-filter-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
+              h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => setQ(e.target.value) })),
+            h("select", { className: "input pn-filter-sel", value: gradeF, onChange: e => setGradeF(e.target.value), "aria-label": "Filter grade" },
+              h("option", { value: "all" }, "Semua grade"),
+              ["A", "B", "C", "D", "-"].map(g => h("option", { key: g, value: g }, g === "-" ? "Belum ada skor" : "Grade " + g))),
+            h("select", { className: "input pn-filter-sel", value: effSortKey, onChange: e => { const k = e.target.value; setSortKey(k); setSortDir(k === "rank" || k === "name" ? "asc" : "desc"); }, "aria-label": "Urutkan" },
+              [["rank", "Urut: Peringkat"], ["name", "Urut: Nama"], ["total", "Urut: Skor Total"], ["attendance", "Urut: Kehadiran"], ["patrol", "Urut: Patroli"], ["hadir", "Urut: Hadir"], ["terlambat", "Urut: Terlambat"], ...(nightOn ? [["pikMalam", "Urut: Piket Malam"]] : []), ["alpha", "Urut: Alpa"], ["izin", "Urut: Izin"]].map(([v, l]) => h("option", { key: v, value: v }, l))),
+            h("button", { type: "button", className: "pn-filter-dir", onClick: () => setSortDir(d => d === "asc" ? "desc" : "asc"), title: sortDir === "asc" ? "Naik (kecil → besar)" : "Turun (besar → kecil)" }, sortDir === "asc" ? "↑ Naik" : "↓ Turun"),
+            filterActive && h(Button, { variant: "outline", size: "sm", onClick: resetTblFilter }, "Reset"),
+            h("span", { className: "pn-filter-count" }, shown.length + " dari " + rows.length + " karyawan")),
+          shown.length === 0 ? h("p", { style: { color: "var(--t-faint)", fontSize: 14, textAlign: "center", padding: "24px 0" } }, rows.length > 0 ? "Tidak ada karyawan yang cocok dengan filter." : "Tidak ada data karyawan.") :
           h("div", { className: "ot-wrap" },
             h("table", { className: "ot-tbl", style: { minWidth: 900 } },
-              h("thead", null, h("tr", null, ["No", "Karyawan", "Hadir", "Terlambat", "Piket Malam", "Alpa", "Izin", "Kehadiran", "Patroli", "Skor Total"].filter(c => c !== "Piket Malam" || nightOn).map(c => h("th", { key: c }, c)))),
+              h("thead", null, h("tr", null, ["No", "Karyawan", "Hadir", "Terlambat", "Piket Malam", "Alpa", "Izin", "Kehadiran", "Patroli", "Skor Total"].filter(c => c !== "Piket Malam" || nightOn).map(c => h("th", { key: c, onClick: () => clickSort(SORT_COLS[c]), style: { cursor: "pointer", userSelect: "none" } }, c, effSortKey === SORT_COLS[c] ? (sortDir === "asc" ? " ↑" : " ↓") : null)))),
               h("tbody", null, shown.map(r => {
                 const b = r.breakdown || {};
                 const grade = scoreGrade(r.total);
@@ -20640,7 +20787,7 @@ function JadwalAdminPage() {
     const arr = [...employees].sort((x, y) => String(x.name || "").localeCompare(String(y.name || ""), "id", { sensitivity: "base" }));
     return sortMode === "za" ? arr.reverse() : arr;
   }, [employees, sortMode]);
-  const todayStatus = useMemo(() => getTodayScheduleStatus().filter(x => userInArea(x.userId, areaFilter)), [store.schedules, store.leaves, store.records, store.users, store.settings, areaFilter]);
+  const todayStatus = useMemo(() => getTodayScheduleStatus().filter(x => userInArea(x.userId, areaFilter)).sort((a, b) => String(a.userName || "").localeCompare(String(b.userName || ""), "id", { sensitivity: "base" })), [store.schedules, store.leaves, store.records, store.users, store.settings, areaFilter]);
   const missingToday = todayStatus.filter(s => s.isMissing);
   // Penanda "hari ini" di grid: kolom tanggal disorot + ringkasan siapa saja yang bertugas hari ini
   const todayStr = todayDateStrWITA();
@@ -20931,13 +21078,7 @@ function JadwalAdminPage() {
   }, "Grid Jadwal Bulanan"), /*#__PURE__*/React.createElement("div", {
     className: "flex",
     style: { alignItems: "center", gap: 8, flexWrap: "wrap" }
-  }, /*#__PURE__*/React.createElement("select", {
-    className: "input",
-    value: sortMode,
-    onChange: e => setSortMode(e.target.value),
-    "aria-label": "Urutkan nama karyawan",
-    style: { width: "auto", padding: "6px 10px", fontSize: 12 }
-  }, /*#__PURE__*/React.createElement("option", { value: "default" }, "Urutan Awal"), /*#__PURE__*/React.createElement("option", { value: "az" }, "Nama A-Z"), /*#__PURE__*/React.createElement("option", { value: "za" }, "Nama Z-A")), /*#__PURE__*/React.createElement(MonthStepper, {
+  }, /*#__PURE__*/React.createElement(MonthStepper, {
     value: viewMonth,
     onChange: setViewMonth,
     auto: true
@@ -21017,7 +21158,13 @@ function JadwalAdminPage() {
       color: "var(--t-muted)",
       borderBottom: "1px solid var(--line)"
     }
-  }, "Karyawan"), dayList.map(d => /*#__PURE__*/React.createElement("th", {
+  }, /*#__PURE__*/React.createElement("div", null, "Karyawan"), /*#__PURE__*/React.createElement("select", {
+    className: "input" + (sortMode !== "default" ? " hf on" : " hf"),
+    value: sortMode,
+    onChange: e => setSortMode(e.target.value),
+    "aria-label": "Urutkan nama karyawan",
+    style: { width: "100%", maxWidth: 150, padding: "4px 8px", fontSize: 11, marginTop: 4, fontWeight: 500 }
+  }, /*#__PURE__*/React.createElement("option", { value: "default" }, "Urutan awal"), /*#__PURE__*/React.createElement("option", { value: "az" }, "Nama A-Z"), /*#__PURE__*/React.createElement("option", { value: "za" }, "Nama Z-A"))), dayList.map(d => /*#__PURE__*/React.createElement("th", {
     key: d,
     "data-today": d === todayDay ? "1" : undefined,
     style: {
@@ -22088,9 +22235,10 @@ function RekapRitPage() {
     setMonthFilter(todayDateStrWITA(getTrustedNow()).slice(0, 7));
     setCheckpointFilter("");
     setNameFilter("");
+    setSortMode("default");
     setAreaFilter("all");
   }
-  const isFiltered = mode === "harian" ? (dateFilter !== todayDateStrWITA(getTrustedNow()) || checkpointFilter || nameFilter) : (monthFilter !== todayDateStrWITA(getTrustedNow()).slice(0, 7) || checkpointFilter || nameFilter);
+  const isFiltered = mode === "harian" ? (dateFilter !== todayDateStrWITA(getTrustedNow()) || checkpointFilter || nameFilter || sortMode !== "default") : (monthFilter !== todayDateStrWITA(getTrustedNow()).slice(0, 7) || checkpointFilter || nameFilter || sortMode !== "default");
 
   const headerEl = React.createElement("div", { style: { marginBottom: 20 } },
     React.createElement("h1", { style: { fontSize: 20, fontWeight: 700, color: "var(--navy-900)" } }, "Rekap Checkpoint (CP)"),
@@ -22210,7 +22358,7 @@ function RekapRitPage() {
         className: "input",
         style: { width: "auto", color: "var(--navy-700)" }
       }),
-      React.createElement("select", {
+      ...(mode === "matriks" ? [React.createElement("select", {
         value: checkpointFilter,
         onChange: e => setCheckpointFilter(e.target.value),
         className: "input",
@@ -22246,7 +22394,7 @@ function RekapRitPage() {
       isFiltered ? React.createElement("button", {
         onClick: clearFilters,
         style: { fontSize: 12, fontWeight: 600, color: "var(--accent-700)", textDecoration: "underline" }
-      }, "Reset filter") : null,
+      }, "Reset filter") : null] : []),
       React.createElement("div", { className: "flex", style: { marginLeft: "auto", gap: 8, flexWrap: "wrap" } },
         React.createElement(Button, { variant: "outline", size: "sm", onClick: () => exportRitRecapToExcel(exportOpts) }, React.createElement(Icon, { name: "file-spreadsheet", size: 15 }), " Excel"),
         React.createElement(Button, { variant: "outline", size: "sm", onClick: () => exportRitRecapToPDF(exportOpts) }, React.createElement(Icon, { name: "file-text", size: 15 }), " PDF")),
@@ -22259,6 +22407,25 @@ function RekapRitPage() {
     )
   );
 
+  /* ============ BARIS FILTER DI BAWAH JUDUL KOLOM (mode harian & bulanan) ============ */
+  function renderHeaderFilterRow(cpCount) {
+    const E = React.createElement;
+    return E("tr", { className: "ot-hf" },
+      E("th", null,
+        E("input", { type: "text", value: nameFilter, onChange: e => setNameFilter(e.target.value), placeholder: "Cari nama\u2026", "aria-label": "Cari nama karyawan", className: "input hf" + (nameFilter ? " on" : "") }),
+        E("select", { className: "input hf" + (sortMode !== "default" ? " on" : ""), value: sortMode, onChange: e => setSortMode(e.target.value), "aria-label": "Urutkan nama karyawan" },
+          E("option", { value: "default" }, "Urutan awal"),
+          E("option", { value: "az" }, "Nama A-Z"),
+          E("option", { value: "za" }, "Nama Z-A"))),
+      E("th", null),
+      cpCount > 0 ? E("th", { colSpan: cpCount, style: { textAlign: "left" } },
+        E("select", { className: "input hf" + (checkpointFilter ? " on" : ""), value: checkpointFilter, onChange: e => setCheckpointFilter(e.target.value), "aria-label": "Filter checkpoint" },
+          E("option", { value: "" }, "Semua checkpoint"),
+          ...checkpoints.map(cp => E("option", { key: cp.id, value: cp.id }, cp.name)))) : null,
+      E("th", null),
+      E("th", null, isFiltered ? E("button", { type: "button", onClick: clearFilters, style: { fontSize: 11, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline", whiteSpace: "nowrap" } }, "Reset") : null));
+  }
+
   /* ============ TABEL MODE HARIAN (per lintasan, jam-jamnya) ============ */
   function renderDailyTable() {
     const dayCheckpoints = checkpointFilter ? checkpoints.filter(cp => cp.id === checkpointFilter) : checkpoints;
@@ -22269,7 +22436,8 @@ function RekapRitPage() {
         ...dayCheckpoints.map(cp => React.createElement("th", { key: cp.id, style: { textAlign: "center" } }, cp.name)),
         React.createElement("th", { style: { textAlign: "center" } }, "Total"),
         React.createElement("th", null, "")
-      )
+      ),
+      renderHeaderFilterRow(dayCheckpoints.length)
     );
     const colSpan = 3 + dayCheckpoints.length + 1;
     const emptyRowEl = React.createElement("tr", null,
@@ -22337,7 +22505,8 @@ function RekapRitPage() {
         ...monthCheckpoints.map(cp => React.createElement("th", { key: cp.id, style: { textAlign: "center" } }, cp.name)),
         React.createElement("th", { style: { textAlign: "center" } }, "Total"),
         React.createElement("th", null, "")
-      )
+      ),
+      renderHeaderFilterRow(monthCheckpoints.length)
     );
     const colSpan = 3 + monthCheckpoints.length + 1;
     const emptyRowEl = React.createElement("tr", null,
@@ -25612,6 +25781,10 @@ function OvertimeAdminPage() {
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
   const [exportFmt, setExportFmt] = useState(null);
+  const [userF, setUserF] = useState("all");
+  const [dFrom, setDFrom] = useState("");
+  const [dTo, setDTo] = useState("");
+  const [durF, setDurF] = useState("all");
   useStoreSync();
   const employees = getScopedEmployees().sort((a, b) => a.name.localeCompare(b.name));
   // Hanya Super Admin yang melihat lembur semua area; Admin Area / View Only hanya area aksesnya.
@@ -25623,7 +25796,24 @@ function OvertimeAdminPage() {
   const elsewhereMonths = [];
   const MONTH_NAMES_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
   const monthLabelID = m => { const p = m.split("-"); return (MONTH_NAMES_ID[Number(p[1]) - 1] || p[1]) + " " + p[0]; };
-  const filtered = tab === "all" ? inMonth : inMonth.filter(o => o.status === tab);
+  // Filter per kolom (baris filter di bawah judul tabel)
+  const reporterOpts = (() => { const m = new Map(); inMonth.forEach(o => { if (o.userId && !m.has(o.userId)) m.set(o.userId, o.userName || "-"); }); return [...m.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]))); })();
+  const colOk = o => {
+    if (userF !== "all" && o.userId !== userF) return false;
+    if (dFrom && (!o.date || o.date < dFrom)) return false;
+    if (dTo && (!o.date || o.date > dTo)) return false;
+    if (durF !== "all") {
+      const m = Number(o.minutes) || 0;
+      if (durF === "lt60" && m >= 60) return false;
+      if (durF === "60-120" && (m < 60 || m > 120)) return false;
+      if (durF === "120-240" && (m <= 120 || m > 240)) return false;
+      if (durF === "gt240" && m <= 240) return false;
+    }
+    return true;
+  };
+  const anyColF = userF !== "all" || !!dFrom || !!dTo || durF !== "all" || tab !== "all";
+  const resetColF = () => { setUserF("all"); setDFrom(""); setDTo(""); setDurF("all"); setTab("all"); setPage(1); };
+  const filtered = (tab === "all" ? inMonth : inMonth.filter(o => o.status === tab)).filter(colOk);
   // Rekap total jam lembur DISETUJUI per karyawan pada bulan terpilih
   const recapMap = {};
   inMonth.filter(o => o.status === LEAVE_STATUS.APPROVED).forEach(o => {
@@ -25703,7 +25893,7 @@ function OvertimeAdminPage() {
         h("div", { className: "ot-tools-r" },
           h("div", { className: "ot-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
             h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => { setQ(e.target.value); setPage(1); } })))),
-      sorted.length === 0 ? h("div", { style: { padding: "36px 12px", textAlign: "center" } },
+      sorted.length === 0 && view === "cards" ? h("div", { style: { padding: "36px 12px", textAlign: "center" } },
         h("p", { style: { color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada data lembur pada kategori ini.")) :
       view === "cards" ? h("div", { className: "leave-grid", style: { display: "flex", flexDirection: "column", gap: 12 } },
         pageItems.map(ot => h(OvertimeCard, {
@@ -25713,8 +25903,20 @@ function OvertimeAdminPage() {
         }))) :
       h("div", { className: "ot-wrap" },
         h("table", { className: "ot-tbl" },
-          h("thead", null, h("tr", null, ["Karyawan", "Tanggal", "Jam Mulai", "Jam Selesai", "Durasi", "Keterangan", "Status", "Aksi"].map(c => h("th", { key: c }, c)))),
-          h("tbody", null, pageItems.map(ot => h(OvertimeTableRow, {
+          h("thead", null, h("tr", null, ["Karyawan", "Tanggal", "Jam Mulai", "Jam Selesai", "Durasi", "Keterangan", "Status", "Aksi"].map(c => h("th", { key: c }, c))),
+            // Baris filter per kolom
+            h("tr", { className: "ot-hf" },
+              h("th", { key: "f-kar" }, h(KejadianHeaderSelect, { value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua karyawan", options: reporterOpts })),
+              h("th", { key: "f-tgl" },
+                h(KejadianHeaderDate, { value: dFrom, title: "Dari tanggal", onChange: v => { setDFrom(v); setPage(1); } }),
+                h(KejadianHeaderDate, { value: dTo, title: "Sampai tanggal", onChange: v => { setDTo(v); setPage(1); } })),
+              h("th", { key: "f-jm" }),
+              h("th", { key: "f-js" }),
+              h("th", { key: "f-dur" }, h(KejadianHeaderSelect, { value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua durasi", options: [["lt60", "Kurang dari 1 jam"], ["60-120", "1\u20132 jam"], ["120-240", "2\u20134 jam"], ["gt240", "Lebih dari 4 jam"]] })),
+              h("th", { key: "f-ket" }),
+              h("th", { key: "f-sta" }, h(KejadianHeaderSelect, { value: tab, onChange: v => { setTab(v); setPage(1); }, allLabel: "Semua status", options: [["pending", "Menunggu"], ["approved", "Disetujui"], ["rejected", "Ditolak"]] })),
+              h("th", { key: "f-aks" }, anyColF ? h("button", { type: "button", onClick: resetColF, style: { fontSize: 11, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset") : null))),
+          h("tbody", null, sorted.length === 0 ? h("tr", null, h("td", { colSpan: 8, style: { padding: "36px 12px", textAlign: "center", color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada data lembur pada kategori ini.")) : pageItems.map(ot => h(OvertimeTableRow, {
             key: ot.id, ot, empTotal: recapMap[ot.userId], canDecide: canDecide, canRemove: canEdit, busy: busyId === ot.id,
             onDecide: (d, note) => doRun(ot, d, note),
             onRemove: () => remove(ot)
