@@ -18720,19 +18720,12 @@ function LeaveRequestsPage({ onChanged }) {
       h("div", { className: "card ot-stat" }, h("div", { className: "t" }, "Disetujui"), h("div", { className: "n", style: { color: "var(--green)" } }, cntApproved), h("div", { className: "s" }, "Total hari: " + totalDays + " hari kerja")),
       h("div", { className: "card ot-stat" }, h("div", { className: "t" }, "Ditolak"), h("div", { className: "n", style: { color: "var(--red)" } }, cntRejected), h("div", { className: "s" }, "Semua bulan"))),
     h("div", { className: "card ot-panel" },
-      h("div", { className: "ot-panel-head" }, h("h2", null, "History Izin/Cuti")),
+      h("div", { className: "ot-panel-head" }, h("h2", null, "History Izin/Cuti"),
+        h("div", { className: "ot-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
+          h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => { setQ(e.target.value); setPage(1); } }))),
       h("div", { className: "ot-tabs scrollbar-none" },
         TABS.map(t => h("button", { key: t.key, type: "button", onClick: () => { setTab(t.key); setPage(1); }, className: "ot-tab" + (tab === t.key ? " on" : "") },
           t.label, h("span", { className: "ot-badge", style: tabBadge[t.key] }, tabCount[t.key])))),
-      h("div", { className: "ot-tools" },
-        h("div", { className: "ot-tools-l" },
-          h("label", { className: "ot-show" }, h("span", null, "Tampilkan"),
-            h("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } },
-              [10, 25, 50].map(n => h("option", { key: n, value: n }, n))),
-            h("span", null, "data"))),
-        h("div", { className: "ot-tools-r" },
-          h("div", { className: "ot-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
-            h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => { setQ(e.target.value); setPage(1); } })))),
       h("div", { className: "ot-fbar" },
         [
           ["Karyawan", h(KejadianHeaderSelect, { value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua karyawan", options: reporterOpts })],
@@ -18754,7 +18747,7 @@ function LeaveRequestsPage({ onChanged }) {
             onRemove: () => doRemove(lv)
           }))))),
       sorted.length > 0 && h("div", { className: "ot-foot" },
-        h("div", null, h("span", null, "Menampilkan"), " " + fromN + "–" + toN + " ", h("span", null, "dari"), " " + sorted.length + " ", h("span", null, "data")),
+        h("div", { className: "flex", style: { alignItems: "center", gap: 18, flexWrap: "wrap" } }, h("label", { className: "ot-show" }, h("span", null, "Tampilkan"), h("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } }, [10, 25, 50].map(n => h("option", { key: n, value: n }, n))), h("span", null, "data")), h("div", null, h("span", null, "Menampilkan"), " " + fromN + "–" + toN + " ", h("span", null, "dari"), " " + sorted.length + " ", h("span", null, "data"))),
         h("div", { className: "ot-pg" },
           h("button", { type: "button", disabled: pg <= 1, "aria-label": "Halaman sebelumnya", onClick: () => setPage(pg - 1) }, h(Icon, { name: "chevron-left", size: 15 })),
           otPageList(pg, totalPages).map((p, i) => p === "…" ? h("span", { key: "g" + i, className: "gap" }, "…") : h("button", { key: p, type: "button", className: p === pg ? "on" : "", onClick: () => setPage(p) }, p)),
@@ -19241,7 +19234,8 @@ function KejadianPage() {
       gap: 8,
       flexWrap: "wrap"
     }
-  }, /*#__PURE__*/React.createElement(Button, {
+  }, hh("div", { className: "ot-search", style: { minWidth: 260 } }, hh("span", null, hh(Icon, { name: "search", size: 15 })),
+    hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })), /*#__PURE__*/React.createElement(Button, {
     variant: "outline",
     size: "sm",
     onClick: () => exportKejadianToExcel(all, "laporan-kejadian" + (areaFilter !== "all" && getAreaName(areaFilter) ? "-" + getAreaName(areaFilter).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""))
@@ -19315,14 +19309,7 @@ function KejadianPage() {
       padding: "6px 10px",
       fontSize: 12
     }
-  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: routeOptions, value: routeFilter, onChange: setRouteFilter }), React.createElement(KejadianFilterSelect, { label: "Kategori", value: catF, onChange: v => { setCatF(v); setPage(1); }, allLabel: "Semua Kategori", options: KEJADIAN_CATEGORIES.map(c => [c, c]) }), React.createElement(KejadianFilterSelect, { label: "Prioritas", value: prioF, onChange: v => { setPrioF(v); setPage(1); }, allLabel: "Semua Prioritas", options: [["tinggi", "Tinggi"], ["sedang", "Sedang"], ["rendah", "Rendah"]] }), React.createElement(KejadianFilterSelect, { label: "Pelapor", value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua Pelapor", options: reporterOptions }), React.createElement(KejadianFilterSelect, { label: "Lama progres", value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua Lama", options: KEJADIAN_DURATION_FILTERS }), React.createElement(KejadianDateFilter, { label: "Dari tanggal", value: dateFrom, onChange: v => { setDateFrom(v); setPage(1); } }), React.createElement(KejadianDateFilter, { label: "Sampai", value: dateTo, onChange: v => { setDateTo(v); setPage(1); } }), anyFilter ? React.createElement("button", { type: "button", onClick: resetFilters, style: { fontSize: 12, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset filter") : null] : [])), hh("div", { className: "ot-tools" },
-    hh("div", { className: "ot-tools-l" },
-      hh("label", { className: "ot-show" }, hh("span", null, "Tampilkan"),
-        hh("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } }, [10, 25, 50].map(n => hh("option", { key: n, value: n }, n))),
-        hh("span", null, "data"))),
-    hh("div", { className: "ot-tools-r" },
-      hh("div", { className: "ot-search" }, hh("span", null, hh(Icon, { name: "search", size: 15 })),
-        hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })))), searched.length === 0 && view === "cards" ? /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("option", { value: "all" }, "Semua Laporan"), /*#__PURE__*/React.createElement("option", { value: "darurat" }, "Darurat"), /*#__PURE__*/React.createElement("option", { value: "biasa" }, "Biasa"))), /*#__PURE__*/React.createElement(KejadianRouteSelect, { options: routeOptions, value: routeFilter, onChange: setRouteFilter }), React.createElement(KejadianFilterSelect, { label: "Kategori", value: catF, onChange: v => { setCatF(v); setPage(1); }, allLabel: "Semua Kategori", options: KEJADIAN_CATEGORIES.map(c => [c, c]) }), React.createElement(KejadianFilterSelect, { label: "Prioritas", value: prioF, onChange: v => { setPrioF(v); setPage(1); }, allLabel: "Semua Prioritas", options: [["tinggi", "Tinggi"], ["sedang", "Sedang"], ["rendah", "Rendah"]] }), React.createElement(KejadianFilterSelect, { label: "Pelapor", value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua Pelapor", options: reporterOptions }), React.createElement(KejadianFilterSelect, { label: "Lama progres", value: durF, onChange: v => { setDurF(v); setPage(1); }, allLabel: "Semua Lama", options: KEJADIAN_DURATION_FILTERS }), React.createElement(KejadianDateFilter, { label: "Dari tanggal", value: dateFrom, onChange: v => { setDateFrom(v); setPage(1); } }), React.createElement(KejadianDateFilter, { label: "Sampai", value: dateTo, onChange: v => { setDateTo(v); setPage(1); } }), anyFilter ? React.createElement("button", { type: "button", onClick: resetFilters, style: { fontSize: 12, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Reset filter") : null] : [])),  searched.length === 0 && view === "cards" ? /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 40,
@@ -19411,7 +19398,7 @@ function KejadianPage() {
           onRemove: () => removeKejadian(k)
         })))))),
   searched.length > 0 && hh("div", { className: "ot-foot", style: { marginBottom: 16 } },
-    hh("div", null, hh("span", null, "Menampilkan"), " " + fromN + "–" + toN + " ", hh("span", null, "dari"), " " + searched.length + " ", hh("span", null, "data")),
+    hh("div", { className: "flex", style: { alignItems: "center", gap: 18, flexWrap: "wrap" } }, hh("label", { className: "ot-show" }, hh("span", null, "Tampilkan"), hh("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } }, [10, 25, 50].map(n => hh("option", { key: n, value: n }, n))), hh("span", null, "data")), hh("div", null, hh("span", null, "Menampilkan"), " " + fromN + "–" + toN + " ", hh("span", null, "dari"), " " + searched.length + " ", hh("span", null, "data"))),
     hh("div", { className: "ot-pg" },
       hh("button", { type: "button", disabled: pg <= 1, "aria-label": "Halaman sebelumnya", onClick: () => setPage(pg - 1) }, hh(Icon, { name: "chevron-left", size: 15 })),
       otPageList(pg, totalPages).map((p, i) => p === "…" ? hh("span", { key: "g" + i, className: "gap" }, "…") : hh("button", { key: p, type: "button", className: p === pg ? "on" : "", onClick: () => setPage(p) }, p)),
@@ -25866,19 +25853,12 @@ function OvertimeAdminPage() {
       h("div", { className: "card ot-stat" }, h("div", { className: "t" }, "Disetujui"), h("div", { className: "n", style: { color: "var(--green)" } }, cntApproved), h("div", { className: "s" }, "Total jam: " + (totalMin ? formatOvertimeDuration(totalMin) : "0 jam"))),
       h("div", { className: "card ot-stat" }, h("div", { className: "t" }, "Ditolak"), h("div", { className: "n", style: { color: "var(--red)" } }, cntRejected), h("div", { className: "s" }, "Semua bulan"))),
     h("div", { className: "card ot-panel" },
-      h("div", { className: "ot-panel-head" }, h("h2", null, "History Lembur")),
+      h("div", { className: "ot-panel-head" }, h("h2", null, "History Lembur"),
+        h("div", { className: "ot-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
+          h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => { setQ(e.target.value); setPage(1); } }))),
       h("div", { className: "ot-tabs scrollbar-none" },
         TABS.map(t => h("button", { key: t.key, type: "button", onClick: () => { setTab(t.key); setPage(1); }, className: "ot-tab" + (tab === t.key ? " on" : "") },
           t.label, h("span", { className: "ot-badge", style: tabBadge[t.key] }, tabCount[t.key])))),
-      h("div", { className: "ot-tools" },
-        h("div", { className: "ot-tools-l" },
-          h("label", { className: "ot-show" }, h("span", null, "Tampilkan"),
-            h("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } },
-              [10, 25, 50].map(n => h("option", { key: n, value: n }, n))),
-            h("span", null, "data"))),
-        h("div", { className: "ot-tools-r" },
-          h("div", { className: "ot-search" }, h("span", null, h(Icon, { name: "search", size: 15 })),
-            h("input", { className: "input", value: q, placeholder: "Cari nama karyawan…", onChange: e => { setQ(e.target.value); setPage(1); } })))),
       h("div", { className: "ot-fbar" },
         [
           ["Karyawan", h(KejadianHeaderSelect, { value: userF, onChange: v => { setUserF(v); setPage(1); }, allLabel: "Semua karyawan", options: reporterOpts })],
@@ -25905,7 +25885,7 @@ function OvertimeAdminPage() {
             onRemove: () => remove(ot)
           }))))),
       sorted.length > 0 && h("div", { className: "ot-foot" },
-        h("div", null, h("span", null, "Menampilkan"), " " + fromN + "–" + toN + " ", h("span", null, "dari"), " " + sorted.length + " ", h("span", null, "data")),
+        h("div", { className: "flex", style: { alignItems: "center", gap: 18, flexWrap: "wrap" } }, h("label", { className: "ot-show" }, h("span", null, "Tampilkan"), h("select", { className: "input", value: pageSize, onChange: e => { setPageSize(Number(e.target.value)); setPage(1); } }, [10, 25, 50].map(n => h("option", { key: n, value: n }, n))), h("span", null, "data")), h("div", null, h("span", null, "Menampilkan"), " " + fromN + "–" + toN + " ", h("span", null, "dari"), " " + sorted.length + " ", h("span", null, "data"))),
         h("div", { className: "ot-pg" },
           h("button", { type: "button", disabled: pg <= 1, "aria-label": "Halaman sebelumnya", onClick: () => setPage(pg - 1) }, h(Icon, { name: "chevron-left", size: 15 })),
           otPageList(pg, totalPages).map((p, i) => p === "…" ? h("span", { key: "g" + i, className: "gap" }, "…") : h("button", { key: p, type: "button", className: p === pg ? "on" : "", onClick: () => setPage(p) }, p)),
