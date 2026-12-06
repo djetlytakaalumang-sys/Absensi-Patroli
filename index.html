@@ -12416,6 +12416,29 @@ function dataUrlToBlob(dataUrl) {
     type: mime
   });
 }
+// Unduh lampiran izin/cuti sebagai file (nama asli file dipertahankan)
+function downloadLeaveAttachment(leave) {
+  if (!leave || !leave.attachmentData) return;
+  try {
+    const blob = dataUrlToBlob(leave.attachmentData);
+    const url = URL.createObjectURL(blob);
+    let name = leave.attachmentName;
+    if (!name) {
+      const t = (leave.attachmentType || blob.type || "").toLowerCase();
+      const ext = t.includes("pdf") ? "pdf" : t.includes("png") ? "png" : t.includes("webp") ? "webp" : t.includes("jpeg") || t.includes("jpg") ? "jpg" : "bin";
+      name = "Lampiran_Izin_" + (leave.userName || "karyawan").replace(/\s+/g, "_") + "." + ext;
+    }
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+  } catch (err) {
+    console.warn("Gagal mengunduh lampiran izin/cuti.", err);
+  }
+}
 function openLeaveAttachment(leave) {
   if (!leave || !leave.attachmentData) return;
   try {
@@ -12492,6 +12515,17 @@ function LeaveAttachmentViewer({
     className: "btn btn-outline btn-sm",
     onClick: () => setZoom(z => !z)
   }, zoom ? "Perkecil" : "Perbesar"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-outline btn-sm",
+    onClick: () => downloadLeaveAttachment({
+      attachmentData: data,
+      attachmentName: name,
+      attachmentType: type
+    })
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "download",
+    size: 14
+  }), " Unduh"), /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-outline btn-sm",
     onClick: () => openLeaveAttachment({
@@ -12773,7 +12807,9 @@ function LeaveDetailModal({ lv, canDecide, busy, onDecide, onRevoke, onClose }) 
       h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)", marginTop: 16 } }, "Alasan"),
       h("p", { style: { fontSize: 14, color: "var(--navy-900)", marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, lv.reason || "-"),
       h("div", { style: { marginTop: 16 } },
-        h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)", marginBottom: 6 } }, "Lampiran"),
+        h("div", { className: "flex", style: { alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 } },
+          h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)" } }, "Lampiran"),
+          lv.attachmentData && h(Button, { variant: "outline", size: "sm", onClick: () => downloadLeaveAttachment(lv) }, h(Icon, { name: "download", size: 14 }), " Unduh")),
         !lv.attachmentData ? h("p", { style: { fontSize: 13, color: "var(--t-faint)" } }, "Tidak ada lampiran.") : isImg ? h("img", { src: lv.attachmentData, alt: lv.attachmentName || "Lampiran", title: "Ketuk untuk memperbesar", onClick: () => setZoom(true), style: { width: "100%", borderRadius: 12, cursor: "zoom-in", display: "block" } }) : h(LeaveAttachmentChip, { leave: lv })),
       h("div", { style: { marginTop: 16 } },
         h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)" } }, "Riwayat peninjauan"),
@@ -18511,6 +18547,7 @@ function LeaveTableRow({ lv, empTotal, canDecide, canRemove, busy, onDecide, onR
     h("td", null, h(LeaveStatusBadge, { status: lv.status })),
     h("td", { style: { whiteSpace: "nowrap" } },
       h("div", { className: "flex", style: { gap: 6, alignItems: "center" } },
+        lv.attachmentData && h("button", { type: "button", className: "ot-act", title: "Unduh lampiran", onClick: () => downloadLeaveAttachment(lv) }, h(Icon, { name: "download", size: 14 })),
         h("button", { type: "button", className: "ot-act", title: canDecide && pending ? "Tinjau & Putuskan" : "Lihat detail izin/cuti", onClick: () => setShowDetail(true) }, h(Icon, { name: "chevron-right", size: 15 })),
         canDecide && !pending && h("button", { type: "button", className: "ot-act", title: approved ? "Batalkan Persetujuan" : "Kembalikan ke Menunggu", disabled: busy, onClick: () => approved ? onRevoke() : onDecide(LEAVE_STATUS.PENDING) }, h(Icon, { name: "undo-2", size: 14 })),
         canRemove && h("button", { type: "button", className: "ot-act del", title: "Hapus", disabled: busy, onClick: onRemove }, h(Icon, { name: "trash-2", size: 14 }))),
