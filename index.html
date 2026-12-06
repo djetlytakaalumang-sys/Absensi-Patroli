@@ -1253,6 +1253,11 @@ function canEditData(user) {
 function isAreaAdmin(user) {
   return !!user && user.role === ROLES.STAFF_ADMIN && Array.isArray(user.areaAccess) && user.areaAccess.length > 0;
 }
+// Unduh (Excel/PDF) data pengajuan izin/cuti & lembur: hanya Super Admin dan Admin Area
+// (Admin yang dibatasi ke area tertentu lewat Hak Akses). Data yang diunduh tetap terbatas pada area akunnya.
+function canExportRequests(user) {
+  return canEditData(user) || isAreaAdmin(user);
+}
 function canEditAreaSettings(user) {
   return canEditData(user) || isAreaAdmin(user);
 }
@@ -18557,7 +18562,7 @@ const LEAVE_STATUS_LABEL_ID = { pending: "Menunggu", approved: "Disetujui", reje
 function leaveSortedList(list) {
   return [...list].sort((a, b) => a.startDate < b.startDate ? -1 : a.startDate > b.startDate ? 1 : (a.userName || "").localeCompare(b.userName || ""));
 }
-function exportLeaveToExcel(list, month) {
+function exportLeaveToExcel(list, month, areaName) {
   const rows = leaveSortedList(list).map((l, i) => ({
     No: i + 1,
     Nama: l.userName || "-",
@@ -18588,13 +18593,13 @@ function exportLeaveToExcel(list, month) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws2, "Rekap per Karyawan");
   XLSX.utils.book_append_sheet(wb, ws, "Rincian Izin-Cuti");
-  XLSX.writeFile(wb, `izin-cuti-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.xlsx`);
+  XLSX.writeFile(wb, `izin-cuti${areaName ? "-" + String(areaName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.xlsx`);
 }
-function exportLeaveToPDF(list, month) {
+function exportLeaveToPDF(list, month, areaName) {
   const sorted = leaveSortedList(list);
   const approvedDays = list.filter(l => l.status === LEAVE_STATUS.APPROVED).reduce((a, l) => a + leaveWeekdayCount(l), 0);
   const doc = new jspdf.jsPDF({ orientation: "landscape" });
-  const ui = nitPdfChrome(doc, { title: pdfSafeText("Laporan Izin / Cuti Karyawan"), lines: [pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total izin/cuti disetujui: ${approvedDays} hari kerja  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`)] });
+  const ui = nitPdfChrome(doc, { title: pdfSafeText("Laporan Izin / Cuti Karyawan" + (areaName ? " - " + areaName : "")), lines: [pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total izin/cuti disetujui: ${approvedDays} hari kerja  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`)] });
   doc.autoTable({
     margin: ui.margin,
     didDrawPage: ui.didDrawPage,
@@ -18608,10 +18613,15 @@ function exportLeaveToPDF(list, month) {
     columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 38 }, 2: { cellWidth: 46 }, 3: { cellWidth: 20 }, 5: { cellWidth: 22 }, 6: { cellWidth: 32 } }
   });
   ui.finish();
-  doc.save(`izin-cuti-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.pdf`);
+  doc.save(`izin-cuti${areaName ? "-" + String(areaName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.pdf`);
 }
-function LeaveExportModal({ list, fmt, onClose, onExport }) {
+function LeaveExportModal({ list: allList, fmt, onClose, onExport, initialArea }) {
   const h = React.createElement;
+  const __areaIds = getDashboardAreaIds();
+  const __areas = __areaIds ? getAreas().filter(a => __areaIds.includes(a.id)) : getAreas();
+  const [area, setArea] = useState(() => initialArea && __areas.some(a => a.id === initialArea) ? initialArea : "all");
+  const list = area === "all" ? allList : allList.filter(x => getAreaIdOfUser(x.userId) === area);
+  const areaName = area === "all" ? "" : getAreaName(area);
   const MN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
   const label = m => { const p = m.split("-"); return (MN[Number(p[1]) - 1] || p[1]) + " " + p[0]; };
   const counts = {};
@@ -18626,7 +18636,7 @@ function LeaveExportModal({ list, fmt, onClose, onExport }) {
   function go() {
     if (chosen.length === 0) return;
     const sel = all ? list : list.filter(l => chosen.includes(String(l.startDate).slice(0, 7)));
-    onExport(sel, all ? "semua" : [...chosen].sort().join(","));
+    onExport(sel, all ? "semua" : [...chosen].sort().join(","), areaName);
   }
   return h("div", { className: "modal-backdrop", onClick: onClose },
     h("div", { className: "modal-box fade-up", style: { maxWidth: 460 }, onClick: e => e.stopPropagation() },
@@ -18636,6 +18646,11 @@ function LeaveExportModal({ list, fmt, onClose, onExport }) {
           h("p", { style: { fontSize: 12, color: "var(--t-faint)", marginTop: 2 } }, "Pilih semua bulan atau bulan tertentu (berdasarkan tanggal mulai)")),
         h("button", { type: "button", onClick: onClose, "aria-label": "Tutup", style: { color: "var(--t-faint)", padding: 4 } }, h(Icon, { name: "x", size: 20 }))),
       h("div", { style: { padding: 20, display: "flex", flexDirection: "column", gap: 8, maxHeight: "60vh", overflowY: "auto" } },
+        __areas.length > 1 && h("div", { style: { marginBottom: 4 } },
+          h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)", marginBottom: 6 } }, "Area"),
+          h("select", { className: "input", value: area, onChange: e => setArea(e.target.value) },
+            h("option", { value: "all" }, __areaIds ? "Semua area saya" : "Semua area"),
+            __areas.map(a => h("option", { key: a.id, value: a.id }, a.name)))),
         h("label", { style: { ...rowStyle, fontWeight: 700 } },
           h("input", { type: "checkbox", checked: all, onChange: e => setAll(e.target.checked) }),
           h("span", { style: { flex: 1 } }, "Semua bulan"), h("span", { style: { fontSize: 12, color: "var(--t-faint)", fontWeight: 500 } }, list.length + " data")),
@@ -18700,12 +18715,13 @@ function LeaveRequestsPage({ onChanged }) {
     if (!window.confirm(msg)) return;
     run(lv.id, () => deleteLeaveRequest(lv.id), "Gagal menghapus pengajuan izin di server. Coba lagi.");
   };
-  function doExport(sel, monthKey) {
+  function doExport(sel, monthKey, areaName) {
     const fmt = exportFmt;
     setExportFmt(null);
+    if (!canExportRequests(user)) { setError("Akunmu tidak punya izin untuk mengunduh data ini."); return; }
     try {
-      if (fmt === "pdf") exportLeaveToPDF(sel, monthKey);
-      else exportLeaveToExcel(sel, monthKey);
+      if (fmt === "pdf") exportLeaveToPDF(sel, monthKey, areaName);
+      else exportLeaveToExcel(sel, monthKey, areaName);
     } catch (err) { setError("Gagal membuat file " + (fmt === "pdf" ? "PDF" : "Excel") + ": " + (err && err.message || err)); }
   }
   // Filter per kolom (baris filter di bawah judul tabel)
@@ -18745,7 +18761,7 @@ function LeaveRequestsPage({ onChanged }) {
       h("div", null,
         h("h1", { className: "pg-h1", style: { fontSize: 20, fontWeight: 700, color: "var(--navy-900)" } }, "Pengajuan Izin/Cuti"),
         h("p", { style: { color: "var(--t-muted)", fontSize: 14, marginTop: 2 } }, "Tinjau pengajuan izin/cuti dari karyawan dan lihat history izin serta total hari per karyawan.")),
-      h("div", { className: "flex", style: { gap: 8, flexWrap: "wrap" } },
+      canExportRequests(user) && h("div", { className: "flex", style: { gap: 8, flexWrap: "wrap" } },
         h(Button, { variant: "outline", onClick: () => setExportFmt("excel"), disabled: inArea.length === 0 }, h(Icon, { name: "download", size: 16 }), " Unduh Excel"),
         h(Button, { variant: "outline", onClick: () => setExportFmt("pdf"), disabled: inArea.length === 0 }, h(Icon, { name: "download", size: 16 }), " Unduh PDF"))),
     error && h("div", { style: { marginBottom: 16, background: "var(--red-soft)", color: "var(--red)", fontSize: 13, padding: "10px 14px", borderRadius: 10 } }, error),
@@ -18789,7 +18805,7 @@ function LeaveRequestsPage({ onChanged }) {
           h("button", { type: "button", disabled: pg <= 1, "aria-label": "Halaman sebelumnya", onClick: () => setPage(pg - 1) }, h(Icon, { name: "chevron-left", size: 15 })),
           otPageList(pg, totalPages).map((p, i) => p === "…" ? h("span", { key: "g" + i, className: "gap" }, "…") : h("button", { key: p, type: "button", className: p === pg ? "on" : "", onClick: () => setPage(p) }, p)),
           h("button", { type: "button", disabled: pg >= totalPages, "aria-label": "Halaman berikutnya", onClick: () => setPage(pg + 1) }, h(Icon, { name: "chevron-right", size: 15 }))))),
-    exportFmt && h(ModalGuard, { onClose: () => setExportFmt(null) }, h(LeaveExportModal, { list: inArea, fmt: exportFmt, onClose: () => setExportFmt(null), onExport: doExport })));
+    exportFmt && h(ModalGuard, { onClose: () => setExportFmt(null) }, h(LeaveExportModal, { list: scoped, initialArea: areaFilter, fmt: exportFmt, onClose: () => setExportFmt(null), onExport: doExport })));
 }
 
 /* ======================= LAPORAN KEJADIAN (ADMIN) ======================= */
@@ -25625,7 +25641,7 @@ function overtimeRecapRows(list) {
 function overtimeFileStamp() {
   return new Date().toISOString().slice(0, 10);
 }
-function exportOvertimeToExcel(list, month, who) {
+function exportOvertimeToExcel(list, month, who, areaName) {
   const sorted = overtimeSortedList(list);
   const recap = overtimeRecapRows(list);
   const rows = sorted.map((o, i) => ({
@@ -25670,14 +25686,14 @@ function exportOvertimeToExcel(list, month, who) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws2, "Rekap per Karyawan");
   XLSX.utils.book_append_sheet(wb, ws, "Rincian Lembur");
-  XLSX.writeFile(wb, `lembur${who ? "-" + String(who).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.xlsx`);
+  XLSX.writeFile(wb, `lembur${(who || areaName) ? "-" + String(who || areaName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.xlsx`);
 }
-function exportOvertimeToPDF(list, month, who) {
+function exportOvertimeToPDF(list, month, who, areaName) {
   const sorted = overtimeSortedList(list);
   const recap = overtimeRecapRows(list);
   const totalApprovedMin = recap.reduce((a, r) => a + r.minutes, 0);
   const doc = new jspdf.jsPDF({ orientation: "landscape" });
-  const ui = nitPdfChrome(doc, { title: pdfSafeText("Laporan Lembur" + (who ? " - " + who : " Karyawan")), lines: [pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total lembur disetujui: ${totalApprovedMin ? formatOvertimeDuration(totalApprovedMin) : "0 jam"}  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`)] });
+  const ui = nitPdfChrome(doc, { title: pdfSafeText("Laporan Lembur" + (who ? " - " + who : areaName ? " Karyawan - " + areaName : " Karyawan")), lines: [pdfSafeText(`Periode: ${overtimeMonthLabel(month)}  |  Total lembur disetujui: ${totalApprovedMin ? formatOvertimeDuration(totalApprovedMin) : "0 jam"}  |  Dibuat pada ${new Date().toLocaleString("id-ID")}`)] });
   const common = {
     margin: ui.margin,
     didDrawPage: ui.didDrawPage,
@@ -25708,7 +25724,7 @@ function exportOvertimeToPDF(list, month, who) {
     columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 24 }, 2: { cellWidth: 38 }, 3: { cellWidth: 32 }, 4: { cellWidth: 24 }, 6: { cellWidth: 22 }, 7: { cellWidth: 32 } }
   });
   ui.finish();
-  doc.save(`lembur${who ? "-" + String(who).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.pdf`);
+  doc.save(`lembur${(who || areaName) ? "-" + String(who || areaName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""}-${String(month).replace(/,/g, "_")}-${overtimeFileStamp()}.pdf`);
 }
 function OvertimeTableRow({ ot, empTotal, canDecide, canRemove, busy, onDecide, onRemove }) {
   const h = React.createElement;
@@ -25741,8 +25757,13 @@ function otPageList(pg, total) {
   out.push(total);
   return out;
 }
-function OvertimeExportModal({ list, fmt, onClose, onExport }) {
+function OvertimeExportModal({ list: allList, fmt, onClose, onExport, initialArea }) {
   const h = React.createElement;
+  const __areaIds = getDashboardAreaIds();
+  const __areas = __areaIds ? getAreas().filter(a => __areaIds.includes(a.id)) : getAreas();
+  const [area, setArea] = useState(() => initialArea && __areas.some(a => a.id === initialArea) ? initialArea : "all");
+  const list = area === "all" ? allList : allList.filter(x => getAreaIdOfUser(x.userId) === area);
+  const areaName = area === "all" ? "" : getAreaName(area);
   const MN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
   const label = m => { const p = m.split("-"); return (MN[Number(p[1]) - 1] || p[1]) + " " + p[0]; };
   const counts = {};
@@ -25757,7 +25778,7 @@ function OvertimeExportModal({ list, fmt, onClose, onExport }) {
   function go() {
     if (chosen.length === 0) return;
     const sel = all ? list : list.filter(o => chosen.includes(String(o.date).slice(0, 7)));
-    onExport(sel, all ? "semua" : [...chosen].sort().join(","));
+    onExport(sel, all ? "semua" : [...chosen].sort().join(","), areaName);
   }
   return h("div", { className: "modal-backdrop", onClick: onClose },
     h("div", { className: "modal-box fade-up", style: { maxWidth: 460 }, onClick: e => e.stopPropagation() },
@@ -25767,6 +25788,11 @@ function OvertimeExportModal({ list, fmt, onClose, onExport }) {
           h("p", { style: { fontSize: 12, color: "var(--t-faint)", marginTop: 2 } }, "Pilih semua bulan atau bulan tertentu")),
         h("button", { type: "button", onClick: onClose, "aria-label": "Tutup", style: { color: "var(--t-faint)", padding: 4 } }, h(Icon, { name: "x", size: 20 }))),
       h("div", { style: { padding: 20, display: "flex", flexDirection: "column", gap: 8, maxHeight: "60vh", overflowY: "auto" } },
+        __areas.length > 1 && h("div", { style: { marginBottom: 4 } },
+          h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)", marginBottom: 6 } }, "Area"),
+          h("select", { className: "input", value: area, onChange: e => setArea(e.target.value) },
+            h("option", { value: "all" }, __areaIds ? "Semua area saya" : "Semua area"),
+            __areas.map(a => h("option", { key: a.id, value: a.id }, a.name)))),
         h("label", { style: { ...rowStyle, fontWeight: 700 } },
           h("input", { type: "checkbox", checked: all, onChange: e => setAll(e.target.checked) }),
           h("span", { style: { flex: 1 } }, "Semua bulan"), h("span", { style: { fontSize: 12, color: "var(--t-faint)", fontWeight: 500 } }, list.length + " data")),
@@ -25851,12 +25877,13 @@ function OvertimeAdminPage() {
   // Ekspor mencakup SEMUA status (menunggu, disetujui, ditolak) pada bulan yang dipilih, tidak terpengaruh tab.
   function exportExcel() { setExportFmt("excel"); }
   function exportPdf() { setExportFmt("pdf"); }
-  function doExport(sel, monthKey) {
+  function doExport(sel, monthKey, areaName) {
     const fmt = exportFmt;
     setExportFmt(null);
+    if (!canExportRequests(user)) { setError("Akunmu tidak punya izin untuk mengunduh data ini."); return; }
     try {
-      if (fmt === "pdf") exportOvertimeToPDF(sel, monthKey);
-      else exportOvertimeToExcel(sel, monthKey);
+      if (fmt === "pdf") exportOvertimeToPDF(sel, monthKey, null, areaName);
+      else exportOvertimeToExcel(sel, monthKey, null, areaName);
     } catch (err) { setError("Gagal membuat file " + (fmt === "pdf" ? "PDF" : "Excel") + ": " + (err && err.message || err)); }
   }
   const cntApproved = inMonth.filter(o => o.status === LEAVE_STATUS.APPROVED).length;
@@ -25878,7 +25905,7 @@ function OvertimeAdminPage() {
       h("div", null,
         h("h1", { className: "pg-h1", style: { fontSize: 20, fontWeight: 700, color: "var(--navy-900)" } }, "Lembur Karyawan"),
         h("p", { style: { color: "var(--t-muted)", fontSize: 14, marginTop: 2 } }, "Tinjau pengajuan lembur dari karyawan dan lihat history lembur serta total jam per karyawan.")),
-      h("div", { className: "flex", style: { gap: 8, flexWrap: "wrap" } },
+      canExportRequests(user) && h("div", { className: "flex", style: { gap: 8, flexWrap: "wrap" } },
         h(Button, { variant: "outline", onClick: exportExcel, disabled: inMonth.length === 0 }, h(Icon, { name: "download", size: 16 }), " Unduh Excel"),
         h(Button, { variant: "outline", onClick: exportPdf, disabled: inMonth.length === 0 }, h(Icon, { name: "download", size: 16 }), " Unduh PDF"))),
     error && h("div", { style: { marginBottom: 16, background: "var(--red-soft)", color: "var(--red)", fontSize: 13, padding: "10px 14px", borderRadius: 10 } }, error),
@@ -25927,7 +25954,7 @@ function OvertimeAdminPage() {
           h("button", { type: "button", disabled: pg <= 1, "aria-label": "Halaman sebelumnya", onClick: () => setPage(pg - 1) }, h(Icon, { name: "chevron-left", size: 15 })),
           otPageList(pg, totalPages).map((p, i) => p === "…" ? h("span", { key: "g" + i, className: "gap" }, "…") : h("button", { key: p, type: "button", className: p === pg ? "on" : "", onClick: () => setPage(p) }, p)),
           h("button", { type: "button", disabled: pg >= totalPages, "aria-label": "Halaman berikutnya", onClick: () => setPage(pg + 1) }, h(Icon, { name: "chevron-right", size: 15 }))))),
-    exportFmt && h(ModalGuard, { onClose: () => setExportFmt(null) }, h(OvertimeExportModal, { list: inMonth, fmt: exportFmt, onClose: () => setExportFmt(null), onExport: doExport })),
+    exportFmt && h(ModalGuard, { onClose: () => setExportFmt(null) }, h(OvertimeExportModal, { list: overtimesScoped, initialArea: areaFilter, fmt: exportFmt, onClose: () => setExportFmt(null), onExport: doExport })),
     null);
 }
 
