@@ -3379,12 +3379,12 @@ function getLoginLogsByUser(userId) {
 // Menentukan apakah tanggal tsb adalah hari libur untuk karyawan ybs — dipakai supaya rekap
 // (baik preview maupun PDF) tidak menandai Alpa pada hari yang jadwalnya "Off".
 // Logikanya SAMA dengan getEffectiveRecordsForUserMonth: kalau ada Jadwal resmi "Off", libur.
-// Kalau belum ada Jadwal sama sekali untuk tanggal itu, fallback ke aturan lama (Sabtu/Minggu libur).
+// Kalau belum ada Jadwal sama sekali untuk tanggal itu, BUKAN hari libur: tanpa presensi tetap dihitung Alpa
+// (berlaku semua hari, termasuk Sabtu/Minggu).
 function isOffDay(userId, dateStr) {
   const sch = getScheduleFor(userId, dateStr);
   if (sch) return sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN;
-  const dow = new Date(dateStr + "T00:00:00").getDay();
-  return dow === 0 || dow === 6;
+  return false;
 }
 
 // Normalisasi nilai bebas dari Excel ("masuk", "MASUK", "piket malam", "off", "standby", "libur", dst.) ke SCHEDULE_TYPE
@@ -5055,14 +5055,9 @@ function getEffectiveRecordsForUserMonth(userId, userName, monthKey) {
     if (realDates.has(dateStr)) continue;
     if (!monthLoaded && dateStr < liveFromStr) continue;
     const sch = getScheduleFor(userId, dateStr);
-    if (sch) {
-      // Ada jadwal resmi: "Off" tidak pernah dihitung Alpa; "Masuk"/"Piket Malam" tanpa presensi = Alpa.
-      if (sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN) continue;
-    } else {
-      // Belum ada jadwal untuk tanggal ini: pakai aturan lama (Sabtu/Minggu dianggap libur).
-      const dow = new Date(dateStr + "T00:00:00").getDay();
-      if (dow === 0 || dow === 6) continue;
-    }
+    // Ada jadwal resmi: "Off" tidak pernah dihitung Alpa; "Masuk"/"Piket Malam" tanpa presensi = Alpa.
+    // Tidak ada jadwal sama sekali: tanpa presensi tetap Alpa (semua hari, termasuk Sabtu/Minggu).
+    if (sch && (sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN)) continue;
     synthetic.push({
       id: `synthetic-${userId}-${dateStr}`,
       userId,
@@ -7122,7 +7117,7 @@ const I18N_EXTRA = {
 "Bawaan (dipakai area yang belum punya jam sendiri)": "Default (used by areas without their own hours)",
 "Bebas (tidak mengikuti)": "Free (not following)",
 "Semua jejak": "All trails",
-"Belum ada Jadwal sama sekali → Sabtu/Minggu otomatis dianggap libur (bukan Alpa), Senin–Jumat tanpa presensi dianggap Alpa.": "There is no Schedule at all → Saturday/Sunday are automatically treated as days off (not Absent), Monday–Friday without attendance are treated as Absent.",
+"Belum ada Jadwal sama sekali → tanpa presensi tetap dihitung Alpa (semua hari, termasuk Sabtu/Minggu).": "There is no Schedule at all → no attendance is still counted as Absent (every day, including Saturday/Sunday).",
 "Belum ada checkpoint di rute ini.": "There are no checkpoints on this route yet.",
 "Belum ada checkpoint diatur dan tidak ada petugas yang sedang patroli.": "No checkpoints are set and no officers are on patrol.",
 "Belum ada checkpoint. Klik \"Tambah Checkpoint\" untuk mulai.": "No checkpoints yet. Click \"Add Checkpoint\" to start.",
@@ -7330,7 +7325,7 @@ const I18N_EXTRA = {
 "Hapus pengajuan izin ini? Karena sudah disetujui, jadwal karyawan akan dikembalikan ke semula dan catatan Izin pada tanggal tersebut ikut dihapus. Tindakan ini tidak bisa dibatalkan.": "Delete this leave request? Because it has been approved, the employee's schedule will be restored and the Leave record on that date will also be deleted. This action cannot be undone.",
 "Hapus pengguna": "Delete user",
 "Hapus tim rute ini": "Delete this route team",
-"Hari Standby On Call (kode S) atau libur sesuai Jadwal Kerja resmi, atau otomatis Sabtu/Minggu kalau belum ada Jadwal sama sekali untuk tanggal itu. Tidak pernah dihitung Alpa.": "Standby On Call days (code S) or days off according to the official Work Schedule, or automatically Saturday/Sunday if there is no Schedule at all for that date. Never counted as Absent.",
+"Hari Standby On Call (kode S) atau libur sesuai Jadwal Kerja resmi. Tidak pernah dihitung Alpa.": "Standby On Call days (code S) or days off according to the official Work Schedule. Never counted as Absent.",
 "Hari ini ·": "Today ·",
 "Hari ini:": "Today:",
 "Hari izin tidak dihitung Alpa dan dikecualikan dari perhitungan skor & rasio kehadiran.": "Leave days are not counted as Absent and are excluded from the attendance score & ratio calculation.",
@@ -21703,7 +21698,7 @@ function PanduanPage() {
     }),
     React.createElement(GuideBadgeRow, {
       label: "Standby", color: "var(--navy-700)", bg: "var(--slate-mist)",
-      desc: "Hari Standby On Call (kode S) atau libur sesuai Jadwal Kerja resmi, atau otomatis Sabtu/Minggu kalau belum ada Jadwal sama sekali untuk tanggal itu. Tidak pernah dihitung Alpa."
+      desc: "Hari Standby On Call (kode S) atau libur sesuai Jadwal Kerja resmi. Tidak pernah dihitung Alpa."
     }),
     React.createElement("p", { style: { fontSize: 12.5, fontStyle: "italic", marginTop: 4 } },
       "Prioritas: kalau ada Jadwal Kerja resmi untuk suatu tanggal, Jadwal itu yang menentukan (Masuk / Piket Malam / Standby On Call) \u2014 bukan deteksi otomatis dari jam absen."),
@@ -22120,7 +22115,7 @@ function PanduanPage() {
       items: [
         "Ada Jadwal \"Standby On Call\" untuk tanggal itu \u2192 ditandai \"Standby\", bukan Alpa.",
         "Ada Jadwal \"Masuk\"/\"Piket Malam\" tapi tidak ada presensi \u2192 Alpa.",
-        "Belum ada Jadwal sama sekali \u2192 Sabtu/Minggu otomatis dianggap libur (bukan Alpa), Senin\u2013Jumat tanpa presensi dianggap Alpa.",
+        "Belum ada Jadwal sama sekali \u2192 tanpa presensi tetap dihitung Alpa (semua hari, termasuk Sabtu/Minggu).",
         "Sebelum tanggal karyawan bergabung (joinDate), atau tanggal hari ini/masa depan \u2192 tidak dihitung sama sekali."
       ]
     }),
