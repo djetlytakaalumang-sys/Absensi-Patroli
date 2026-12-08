@@ -818,6 +818,8 @@ html[data-theme="dark"] body{background-color:#0e1116 !important; background-ima
 .kj-bar.lm i{background:#e6ff3d;border-color:#e6ff3d}
 .kj-stage .big{font-size:34px;font-weight:600;letter-spacing:-.03em;color:var(--navy-900);line-height:1}.kj-stage .big small{font-size:12px;font-weight:400;color:var(--t-muted);margin-left:6px;letter-spacing:0}
 .kj-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.kj-side-in{display:flex;flex-direction:column}
+@media(min-width:900px){.kj-side{position:relative;min-height:440px;padding:0}.kj-side>.kj-side-in{position:absolute;inset:0;padding:20px;overflow:auto}}
 @media(min-width:900px){.kj-grid{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}}
 .kj-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--card-line);border-radius:18px;background:#fafaf7}
 .kj-row+.kj-row{margin-top:10px}
@@ -15889,7 +15891,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
   const daruratAktif = inRange.filter(k => k.darurat && k.status !== KEJADIAN_STATUS.SELESAI).length;
   const bulanIni = reports.filter(k => String(k.createdAt || "").slice(0, 7) === todayDateStrWITA(getTrustedNow()).slice(0, 7)).length;
   const pct = n => total ? Math.round(n / total * 100) : 0;
-  const review = inRange.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).sort((a, b) => (b.darurat ? 1 : 0) - (a.darurat ? 1 : 0) || (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 4);
+  const review = inRange.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).sort((a, b) => (b.darurat ? 1 : 0) - (a.darurat ? 1 : 0) || (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 5);
   // Dihitung dari data sebenarnya (termasuk kategori lama yang sudah dihapus dari pilihan, mis. Kabel Laut), "Gangguan OSP" dihitung FO Cut
   const cats = (() => {
     const m = {};
@@ -15907,7 +15909,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
       acc += len;
       return el;
     });
-    return h("svg", { viewBox: "0 0 160 160", width: 260, height: 260, role: "img", "aria-label": "Diagram laporan kejadian per kategori", style: { maxWidth: "100%", height: "auto" } },
+    return h("svg", { viewBox: "0 0 160 160", width: 168, height: 168, role: "img", "aria-label": "Diagram laporan kejadian per kategori", style: { maxWidth: "100%", height: "auto" } },
       h("circle", { cx: 80, cy: 80, r: R, fill: "none", stroke: "var(--slate-mist)", strokeWidth: SW }),
       ...segs,
       h("text", { x: 80, y: 82, textAnchor: "middle", fontSize: 30, fontWeight: 700, fill: "currentColor" }, total),
@@ -15922,7 +15924,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
   const ospBlock = h("div", { style: { borderTop: "1px solid var(--line)", paddingTop: 14 } },
     h("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10 } }, "Jalur OSP terbanyak"),
     ospTop.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan dengan jalur OSP.") :
-      ospTop.map(([r, n], i) => h("div", { key: r, style: { marginBottom: 10 } },
+      ospTop.map(([r, n], i) => h("div", { key: r, style: { marginBottom: 8 } },
         h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, marginBottom: 4 } },
           h("span", { style: { overflowWrap: "anywhere", fontWeight: i === 0 ? 700 : 500 } }, (i + 1) + ". " + r),
           h("b", null, n + " laporan")),
@@ -15969,14 +15971,14 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
               h("div", { className: "s" }, k.title || k.note),
               h("div", null, k.darurat ? h("span", { className: "kj-tag r" }, "Darurat") : null, h("span", { className: "kj-tag kj-st-" + k.status }, KEJADIAN_STATUS_LABEL[k.status]), k.category ? h("span", { className: "kj-tag n" }, k.category) : null)),
             h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau")))),
-      h("div", { className: "kj-card", style: { display: "flex", flexDirection: "column" } },
+      h("div", { className: "kj-card kj-side" }, h("div", { className: "kj-side-in" },
         h("div", { className: "kj-head", style: { marginBottom: 6 } }, h("div", null, h("h2", { className: "kj-go", style: { fontSize: 16 }, ...goProps }, "Per kategori", " →"), h("p", null, total + " laporan"))),
         cats.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan pada periode ini.") :
-          h("div", { style: { flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 18 } },
+          h("div", { style: { flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 12 } },
             h("div", { style: { display: "flex", justifyContent: "center" } }, catDonut),
             h("div", null, cats.map(([c, n], i) => h("div", { key: c, className: "kj-cat" },
               h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: CAT_COLORS[i % CAT_COLORS.length] } }), c),
-              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock))));
+              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock)))));
 }
 function AdminDashboard({
   onNavigate
