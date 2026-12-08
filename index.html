@@ -823,6 +823,8 @@ html[data-theme="dark"] body{background-color:#0e1116 !important; background-ima
 @media(min-width:900px){.kj-grid{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}}
 .kj-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--card-line);border-radius:18px;background:#fafaf7}
 .kj-row+.kj-row{margin-top:10px}
+.kj-ph{visibility:hidden;pointer-events:none}
+@media(max-width:899px){.kj-ph{display:none}}
 .kj-av{width:38px;height:38px;border-radius:50%;background:#e4e6de;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:13px;color:#333;flex-shrink:0}
 .kj-row .t{font-size:13.5px;font-weight:600;color:var(--navy-900);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kj-row .s{font-size:12px;color:var(--t-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -15970,7 +15972,11 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
               h("div", { className: "t" }, k.userName, k.ticketId ? " · " + k.ticketId : "", kejadianRouteNamesText(k) ? " · " + kejadianRouteNamesText(k) : ""),
               h("div", { className: "s" }, k.title || k.note),
               h("div", null, k.darurat ? h("span", { className: "kj-tag r" }, "Darurat") : null, h("span", { className: "kj-tag kj-st-" + k.status }, KEJADIAN_STATUS_LABEL[k.status]), k.category ? h("span", { className: "kj-tag n" }, k.category) : null)),
-            h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau")))),
+            h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau"))).concat(
+            Array.from({ length: Math.max(0, 5 - review.length) }, (_, i) => h("div", { key: "ph" + i, className: "kj-row kj-ph", "aria-hidden": "true" },
+              h("div", { className: "kj-av" }, "–"),
+              h("div", { style: { flex: 1, minWidth: 0 } }, h("div", { className: "t" }, "\u00a0"), h("div", { className: "s" }, "\u00a0"), h("div", null, h("span", { className: "kj-tag" }, "\u00a0"))),
+              h("button", { className: "kj-btn", tabIndex: -1 }, "Tinjau"))))),
       h("div", { className: "kj-card kj-side" }, h("div", { className: "kj-side-in" },
         h("div", { className: "kj-head", style: { marginBottom: 6 } }, h("div", null, h("h2", { className: "kj-go", style: { fontSize: 16 }, ...goProps }, "Per kategori", " →"), h("p", null, total + " laporan"))),
         cats.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan pada periode ini.") :
