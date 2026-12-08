@@ -4149,7 +4149,7 @@ async function assignMissingKejadianTickets(ids, onProgress) {
   if (!canChangeKejadianRoute(window.__activeUser)) throw new Error("Hanya Super Admin yang boleh membuat nomor tiket.");
   const col = db.collection(COL.KEJADIAN);
   const targets = store.kejadian.filter(k => ids.includes(k.id) && !k.ticketId)
-    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
   const slots = {};
   const slotFor = async (code, prefix) => {
     const key = prefix + "-" + code;
@@ -4234,7 +4234,7 @@ async function renumberAllKejadianTickets(onProgress) {
   });
   const plan = [];
   Object.values(groups).forEach(g => {
-    g.items.slice().sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id))).forEach((k, i) => {
+    g.items.slice().sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || String(a.id).localeCompare(String(b.id))).forEach((k, i) => {
       plan.push({ code: g.code, prefix: g.prefix, seq: i + 1, finalId: formatKejadianTicketId(g.code, i + 1, g.prefix), cur: k.id, orig: k.ticketId || k.id, title: kejadianTitle(k), date: k.createdAt });
     });
   });
@@ -15907,12 +15907,27 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
       acc += len;
       return el;
     });
-    return h("svg", { viewBox: "0 0 160 160", width: 176, height: 176, role: "img", "aria-label": "Diagram laporan kejadian per kategori" },
+    return h("svg", { viewBox: "0 0 160 160", width: 260, height: 260, role: "img", "aria-label": "Diagram laporan kejadian per kategori", style: { maxWidth: "100%", height: "auto" } },
       h("circle", { cx: 80, cy: 80, r: R, fill: "none", stroke: "var(--slate-mist)", strokeWidth: SW }),
       ...segs,
       h("text", { x: 80, y: 82, textAnchor: "middle", fontSize: 30, fontWeight: 700, fill: "currentColor" }, total),
       h("text", { x: 80, y: 100, textAnchor: "middle", fontSize: 11, fill: "currentColor", opacity: 0.6 }, "laporan"));
   })();
+  // Jalur OSP dengan laporan terbanyak pada periode terpilih (satu laporan bisa punya beberapa jalur; tiap jalur dihitung sekali per laporan)
+  const ospTop = (() => {
+    const m = {};
+    inRange.forEach(k => { new Set(kejadianRouteNameList(k)).forEach(r => { if (r) m[r] = (m[r] || 0) + 1; }); });
+    return Object.entries(m).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5);
+  })();
+  const ospBlock = h("div", { style: { borderTop: "1px solid var(--line)", paddingTop: 14 } },
+    h("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10 } }, "Jalur OSP terbanyak"),
+    ospTop.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan dengan jalur OSP.") :
+      ospTop.map(([r, n], i) => h("div", { key: r, style: { marginBottom: 10 } },
+        h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, marginBottom: 4 } },
+          h("span", { style: { overflowWrap: "anywhere", fontWeight: i === 0 ? 700 : 500 } }, (i + 1) + ". " + r),
+          h("b", null, n + " laporan")),
+        h("div", { style: { height: 8, borderRadius: 999, background: "var(--slate-mist)", overflow: "hidden" } },
+          h("i", { style: { display: "block", height: "100%", width: Math.max(6, Math.round(n / ospTop[0][1] * 100)) + "%", borderRadius: 999, background: i === 0 ? "#f59e0b" : "#0f1b33" } })))));
   const initials = n => String(n || "?").split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase();
   const Kpi = (label, n, d, hl) => h("div", { className: "kj-kpi kj-go" + (hl ? " hl" : ""), ...goProps }, h("div", { className: "l" }, label), h("div", { className: "v" }, h("span", { className: "n" }, n), d ? h("span", { className: "d" }, d) : null));
   const Stage = (pill, cls, n, bar, hl) => h("div", { className: "kj-stage kj-go", ...goProps }, h("div", null, h("span", { className: "kj-pill " + cls }, pill), h("span", { className: "pc" }, pct(n) + "%")), h("div", { className: "kj-bar" + (hl ? " lm" : "") }, h("i", { style: { height: Math.max(total ? pct(n) : 0, n ? 12 : 4) + "%" } })), h("div", { className: "big" }, n, h("small", null, "laporan")));
@@ -15961,7 +15976,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
             h("div", { style: { display: "flex", justifyContent: "center" } }, catDonut),
             h("div", null, cats.map(([c, n], i) => h("div", { key: c, className: "kj-cat" },
               h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: CAT_COLORS[i % CAT_COLORS.length] } }), c),
-              h("b", null, n + " \u00b7 " + pct(n) + "%"))))))));
+              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock))));
 }
 function AdminDashboard({
   onNavigate
