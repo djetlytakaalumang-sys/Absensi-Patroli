@@ -4047,6 +4047,28 @@ async function updateKejadianRoute(id, routeKeys, routeNames) {
   }
 }
 
+// Super Admin dapat mengubah teks lokasi (alamat) laporan kejadian. Koordinat GPS asli tidak diubah.
+async function updateKejadianLocation(id, address) {
+  const idx = store.kejadian.findIndex(k => k.id === id);
+  if (idx === -1) throw new Error("Laporan tidak ditemukan.");
+  const previous = store.kejadian[idx];
+  if (!canChangeKejadianRoute(window.__activeUser)) throw new Error("Kamu tidak punya izin untuk mengubah lokasi.");
+  assertUserAreaOwned(previous.userId);
+  const u = window.__activeUser;
+  const clean = String(address || "").trim().slice(0, 300);
+  const patch = { address: clean || null, addressEdited: true, addressEditedBy: (u && u.name) || null, addressEditedAt: new Date().toISOString() };
+  store.kejadian = store.kejadian.map(k => k.id === id ? { ...k, ...patch } : k);
+  _notifyStore();
+  try {
+    await withTimeout(db.collection(COL.KEJADIAN).doc(id).update(patch), 20000, "Gagal menyimpan lokasi ke server");
+    return true;
+  } catch (err) {
+    store.kejadian = store.kejadian.map(k => k.id === id ? previous : k);
+    _notifyStore();
+    throw err;
+  }
+}
+
 // Super Admin dapat mengganti kategori laporan kejadian (mis. Pekerjaan Pihak Ketiga <-> FO Cut). Nomor tiket ikut menyesuaikan kode kategori
 // baru (mis. NIT-PPK-004 -> NIT-FO-002): dokumen dipindah ke nomor baru (ID dokumen = nomor tiket) lewat transaksi, lalu dokumen lama dihapus.
 // Laporan Kegiatan Tim (PDF/Excel) langsung mengikuti kategori & nomor baru. Mengembalikan laporan terbaru (bisa ber-ID baru).
@@ -5644,6 +5666,12 @@ function kejadianHistoryText(k) {
   const e = kejadianHistoryEntries(k);
   return e.length ? e.join("\n") : "-";
 }
+// Teks lokasi laporan kejadian: alamat hasil GPS; kalau alamat tidak ada, pakai koordinat.
+function kejadianLocationText(k) {
+  if (k && k.address) return String(k.address);
+  if (k && typeof k.lat === "number" && typeof k.lng === "number") return k.lat.toFixed(5) + ", " + k.lng.toFixed(5);
+  return "";
+}
 function exportKejadianToExcel(reports, filenamePrefix = "laporan-kejadian") {
   const rows = reports.map(k => ({
     "Ticket ID": k.ticketId || "-",
@@ -5791,7 +5819,7 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
   // Riwayat Penanganan menampilkan update TERAKHIR yang muat; riwayat lengkap ada di aplikasi / Excel.
   const ROWS_PER_PAGE = 4;
   const PAD = 1.5, HEAD_H = 7.5;
-  const colW = [8, 24, 22, 20, 20, 20, 20, 18, 24, 48, 45]; // total 269 mm = lebar halaman A4 landscape - margin
+  const colW = [8, 22, 20, 18, 18, 18, 18, 16, 20, 34, 40, 37]; // total 269 mm = lebar halaman A4 landscape - margin
   const rowH = Math.floor((doc.internal.pageSize.getHeight() - ui.startY - 26 - HEAD_H - 1) / ROWS_PER_PAGE * 10) / 10;
   const MAXL = Math.max(4, Math.floor((rowH - 2 * PAD - 0.4) / 2.9)); // jumlah baris teks 7pt yang muat di satu baris tabel
   doc.setFont("helvetica", "normal"); doc.setFontSize(7);
@@ -5814,7 +5842,7 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
       const out = []; let lastDay = null;
       items.slice(from).forEach(it => {
         if (it.day !== lastDay) { out.push("-- " + kejadianDayLabel(it.day) + " --"); lastDay = it.day; }
-        fit(it.clock + "  " + it.body, 10, 3).forEach(l => out.push(l));
+        fit(it.clock + "  " + it.body, 11, 3).forEach(l => out.push(l));
       });
       return out;
     };
@@ -5826,11 +5854,14 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
   };
   const laporanCell = k => {
     const meta = [k.category, KEJADIAN_PRIORITY_LABEL[k.priority] ? "Prioritas " + KEJADIAN_PRIORITY_LABEL[k.priority] : ""].filter(Boolean).join(" \u00b7 ");
-    const title = k.title ? fit(k.title, 9, 2) : [];
-    const metaL = meta ? fit(meta, 9, 1) : [];
-    const loc = k.address ? fit("Lokasi: " + k.address, 9, 2) : [];
-    const noteMax = Math.max(1, MAXL - title.length - metaL.length - loc.length);
-    return [...title, ...metaL, ...fit(k.note || "-", 9, noteMax), ...loc].join("\n");
+    const title = k.title ? fit(k.title, 10, 2) : [];
+    const metaL = meta ? fit(meta, 10, 1) : [];
+    const noteMax = Math.max(1, MAXL - title.length - metaL.length);
+    return [...title, ...metaL, ...fit(k.note || "-", 10, noteMax)].join("\n");
+  };
+  const lokasiCell = k => {
+    const t = kejadianLocationText(k);
+    return t ? fit(t, 9, MAXL).join("\n") : "-";
   };
   const body = ordered.map((k, ki) => {
     const fill = ki % 2 === 0 ? [255, 255, 255] : [244, 246, 249];
@@ -5846,6 +5877,7 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
       pr.pill.join("") + (pr.nUpdate ? "\n" + pr.nUpdate + " update" : ""),
       (KEJADIAN_STATUS_LABEL[k.status] || k.status) + (k.darurat ? "\nDARURAT" : ""),
       kejadianRouteNameList(k).join("\n") || "-",
+      lokasiCell(k),
       laporanCell(k),
       histCell(k)
     ];
@@ -5855,7 +5887,7 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
     startY: ui.startY,
     margin: ui.margin,
     didDrawPage: ui.didDrawPage,
-    head: [["No", "Tiket", "Pelapor", "Tgl Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Laporan", "Riwayat Penanganan"]],
+    head: [["No", "Tiket", "Pelapor", "Tgl Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Lokasi", "Laporan", "Riwayat Penanganan"]],
     body,
     rowPageBreak: "avoid",
     styles: { fontSize: 7, cellPadding: PAD, lineColor: [214, 220, 229], lineWidth: 0.1, overflow: "linebreak", valign: "top" },
@@ -6958,6 +6990,7 @@ const I18N_EXTRA = {
 "Sedang ditangani":"Being handled",
 "Sudah tuntas":"Resolved",
 "Cari tiket, pelapor, judul, jalur…":"Search ticket, reporter, title, route…",
+"Cari tiket, pelapor, judul, jalur, lokasi…":"Search ticket, reporter, title, route, location…",
 "Tiket":"Ticket",
 "Pelapor":"Reporter",
 "Laporan":"Report",
@@ -19099,6 +19132,17 @@ function KejadianTableRow({ k, canEdit, busy, onOpen, onRemove }) {
     h("td", null, h("div", { className: "flex", style: { gap: 6, flexWrap: "wrap", alignItems: "center" } }, h("span", { className: `badge ${KEJADIAN_STATUS_CLASS[k.status]}` }, KEJADIAN_STATUS_LABEL[k.status]), kejadianContinueBadge(k))),
     // Jalur OSP
     h("td", null, routes.length ? h("div", { className: "flex", style: { gap: 4, flexWrap: "wrap" } }, routes.map((r, i) => h("span", { key: i, style: { ...mono, padding: "2px 8px", borderRadius: 8, background: "var(--slate-mist)", whiteSpace: "nowrap" } }, r))) : "-"),
+    // Lokasi (alamat dari GPS saat laporan dikirim; klik untuk buka peta)
+    h("td", { style: { minWidth: 170, maxWidth: 240 } }, (() => {
+      const loc = kejadianLocationText(k);
+      if (!loc) return h("div", null, h("span", { style: { color: "var(--t-faint)" } }, "-"), canChangeKejadianRoute(window.__activeUser) && h("button", { type: "button", onClick: onOpen, style: { display: "block", fontSize: 11.5, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Ubah"));
+      const hasXY = typeof k.lat === "number" && typeof k.lng === "number";
+      return h("div", null,
+        h("div", { style: { fontSize: 12.5, overflowWrap: "anywhere", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }, title: loc }, loc),
+        h("div", { className: "flex", style: { gap: 10, flexWrap: "wrap" } },
+          hasXY && h("a", { href: "https://www.google.com/maps?q=" + k.lat + "," + k.lng, target: "_blank", rel: "noopener noreferrer", style: { fontSize: 11.5, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Lihat peta"),
+          canChangeKejadianRoute(window.__activeUser) && h("button", { type: "button", onClick: onOpen, style: { fontSize: 11.5, fontWeight: 600, color: "var(--navy-700)", textDecoration: "underline" } }, "Ubah")));
+    })()),
     // Laporan
     h("td", { style: { minWidth: 260, maxWidth: 360 } }, h("div", { className: "flex", style: { alignItems: "flex-start", gap: 10 } },
       k.photo && h("img", { src: k.photo, alt: "", style: { width: 38, height: 38, borderRadius: 8, objectFit: "cover", flexShrink: 0 } }),
@@ -19187,7 +19231,7 @@ function KejadianPage() {
   const selesai = sortKejadianReports(filtered.filter(k => k.status === KEJADIAN_STATUS.SELESAI), sortMode);
   const list = tab === "aktif" ? aktif : tab === "selesai" ? selesai : sortKejadianReports(filtered, sortMode);
   const qn = q.trim().toLowerCase();
-  const searched = qn ? list.filter(k => [k.userName, k.title, k.ticketId, k.category, k.note].some(v => String(v || "").toLowerCase().includes(qn)) || kejadianRouteNameList(k).some(rn => String(rn).toLowerCase().includes(qn))) : list;
+  const searched = qn ? list.filter(k => [k.userName, k.title, k.ticketId, k.category, k.note, k.address].some(v => String(v || "").toLowerCase().includes(qn)) || kejadianRouteNameList(k).some(rn => String(rn).toLowerCase().includes(qn))) : list;
   const totalPages = Math.max(1, Math.ceil(searched.length / pageSize));
   const pg = Math.min(page, totalPages);
   const pageItems = searched.slice((pg - 1) * pageSize, pg * pageSize);
@@ -19283,7 +19327,7 @@ function KejadianPage() {
       flexWrap: "wrap"
     }
   }, hh("div", { className: "ot-search", style: { minWidth: 260 } }, hh("span", null, hh(Icon, { name: "search", size: 15 })),
-    hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur…", onChange: e => { setQ(e.target.value); setPage(1); } })), /*#__PURE__*/React.createElement(Button, {
+    hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur, lokasi…", onChange: e => { setQ(e.target.value); setPage(1); } })), /*#__PURE__*/React.createElement(Button, {
     variant: "outline",
     size: "sm",
     onClick: () => exportKejadianToExcel(all, "laporan-kejadian" + (areaFilter !== "all" && getAreaName(areaFilter) ? "-" + getAreaName(areaFilter).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""))
@@ -19438,9 +19482,9 @@ function KejadianPage() {
       ].map(([label, ctrl]) => hh("label", { key: label, className: "ot-ff" }, hh("span", null, label), ctrl)),
       anyFilter ? hh("button", { type: "button", className: "ot-fbar-reset", onClick: resetFilters }, hh(Icon, { name: "rotate-ccw", size: 14 }), " Reset filter") : null),
     hh("div", { className: "ot-wrap" },
-      hh("table", { className: "ot-tbl", style: { minWidth: 1080 } },
-        hh("thead", null, hh("tr", null, ["Tiket", "Pelapor", "Tanggal Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Laporan", "Detail"].map(c => hh("th", { key: c }, c)))),
-        hh("tbody", null, searched.length === 0 ? hh("tr", null, hh("td", { colSpan: 10, style: { padding: "36px 12px", textAlign: "center", color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada laporan pada kategori atau jenis ini.")) : pageItems.map(k => hh(KejadianTableRow, {
+      hh("table", { className: "ot-tbl", style: { minWidth: 1280 } },
+        hh("thead", null, hh("tr", null, ["Tiket", "Pelapor", "Tanggal Lapor", "Mulai", "Selesai", "Progress", "Status", "Jalur OSP", "Lokasi", "Laporan", "Detail"].map(c => hh("th", { key: c }, c)))),
+        hh("tbody", null, searched.length === 0 ? hh("tr", null, hh("td", { colSpan: 11, style: { padding: "36px 12px", textAlign: "center", color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada laporan pada kategori atau jenis ini.")) : pageItems.map(k => hh(KejadianTableRow, {
           key: k.id, k, canEdit, busy: busyId === k.id,
           onOpen: () => setDetailId(k.id),
           onRemove: () => removeKejadian(k)
@@ -25130,6 +25174,16 @@ function KejadianDetailModal({
   const [catBusy, setCatBusy] = useState(false);
   const [catErr, setCatErr] = useState("");
   const canRoute = canChangeKejadianRoute(window.__activeUser);
+  const [locEdit, setLocEdit] = useState(false);
+  const [locVal, setLocVal] = useState(k.address || "");
+  const [locBusy, setLocBusy] = useState(false);
+  const [locErr, setLocErr] = useState("");
+  async function saveLocation() {
+    setLocBusy(true); setLocErr("");
+    try { await updateKejadianLocation(k.id, locVal); setLocEdit(false); }
+    catch (err) { setLocErr((err && err.message) || "Gagal menyimpan lokasi. Coba lagi."); }
+    finally { setLocBusy(false); }
+  }
   async function changeCategory(v) {
     const prev = cat;
     setCat(v); setCatBusy(true); setCatErr("");
@@ -25222,7 +25276,17 @@ function KejadianDetailModal({
           k.address && h("p", { style: { fontSize: 13, color: "var(--navy-900)", marginTop: 8, overflowWrap: "anywhere" } }, k.address),
           h("p", { className: "flex", style: { gap: 10, alignItems: "center", flexWrap: "wrap", fontSize: 12, color: "var(--t-faint)", marginTop: 4 } },
             h("span", null, Number(k.lat).toFixed(5) + ", " + Number(k.lng).toFixed(5)),
-            h("a", { href: `https://www.google.com/maps?q=${k.lat},${k.lng}`, target: "_blank", rel: "noopener noreferrer", style: { color: "var(--accent-700)", fontWeight: 600, textDecoration: "none" } }, "Buka di Google Maps"))) : h("p", { style: { fontSize: 13, color: "var(--t-faint)" } }, "Lokasi tidak tercatat pada laporan ini.")),
+            h("a", { href: `https://www.google.com/maps?q=${k.lat},${k.lng}`, target: "_blank", rel: "noopener noreferrer", style: { color: "var(--accent-700)", fontWeight: 600, textDecoration: "none" } }, "Buka di Google Maps"))) : h("p", { style: { fontSize: 13, color: "var(--t-faint)" } }, "Lokasi tidak tercatat pada laporan ini."),
+        !hasLoc && k.address && h("p", { style: { fontSize: 13, color: "var(--navy-900)", marginTop: 8, overflowWrap: "anywhere" } }, k.address),
+        k.addressEdited && k.addressEditedBy && h("p", { style: { fontSize: 11.5, color: "var(--t-faint)", marginTop: 4 } }, "Lokasi diubah oleh " + k.addressEditedBy),
+        canRoute && h("div", { style: { marginTop: 8 } },
+          !locEdit ? h("button", { type: "button", className: "btn btn-outline btn-sm", onClick: () => { setLocVal(k.address || ""); setLocErr(""); setLocEdit(true); } }, h(Icon, { name: "pencil", size: 13 }), " Ubah lokasi")
+            : h("div", null,
+              h("textarea", { className: "input", rows: 3, value: locVal, maxLength: 300, onChange: e => setLocVal(e.target.value), placeholder: "Alamat / nama lokasi kejadian", style: { width: "100%", resize: "vertical" } }),
+              locErr && h("p", { style: { fontSize: 12, color: "#b42318", marginTop: 4 } }, locErr),
+              h("div", { className: "flex", style: { gap: 8, marginTop: 8 } },
+                h(Button, { variant: "primary", size: "sm", onClick: saveLocation, disabled: locBusy }, locBusy ? "Menyimpan…" : "Simpan"),
+                h(Button, { variant: "outline", size: "sm", onClick: () => setLocEdit(false), disabled: locBusy }, "Batal"))))),
       h("div", { style: { marginTop: 16 } },
         h("p", { style: { fontSize: 12, fontWeight: 700, color: "var(--navy-700)" } }, "Riwayat penanganan"),
         kejadianTimeline(k).length ? kejadianUpdateBox(k) : h("p", { style: { fontSize: 13, color: "var(--t-faint)", marginTop: 4 } }, "Belum ada update."))),
