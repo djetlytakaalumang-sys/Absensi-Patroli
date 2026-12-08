@@ -3696,7 +3696,8 @@ function useKejadianSeenTick() {
   return t;
 }
 // ===== Format tiket Laporan Kejadian =====
-const KEJADIAN_CATEGORIES = ["FO Cut", "Gangguan Perangkat", "Kabel Laut", "Pekerjaan Pihak Ketiga", "Lainnya"];
+// "Gangguan Perangkat" dan "Kabel Laut" sudah tidak dipakai untuk laporan baru; laporan lama berkategori itu tetap terbaca (kode tiketnya tetap di KEJADIAN_TICKET_CODE).
+const KEJADIAN_CATEGORIES = ["FO Cut", "Pekerjaan Pihak Ketiga", "Lainnya"];
 const KEJADIAN_PRIORITY_LABEL = { rendah: "Rendah", sedang: "Sedang", tinggi: "Tinggi" };
 const KEJADIAN_PRIORITY_STYLE = {
   rendah: { background: "var(--green-soft)", color: "var(--green)" },
@@ -4135,6 +4136,186 @@ async function updateKejadianCategory(id, category) {
   store.kejadian = [...store.kejadian.filter(k => k.id !== id && k.id !== moved.id), moved];
   _notifyStore();
   return moved;
+}
+
+// Super Admin: beri nomor tiket untuk laporan lama yang belum punya nomor (tampil "-").
+// Urutan nomor mengikuti tanggal laporan (paling lama = nomor paling kecil, semua status termasuk yang sudah
+// Selesai), kode mengikuti kategori (laporan tanpa kategori memakai LNY) dan awalan mengikuti area pelapor.
+// Nomor kosong dari awal (mis. 003, 005 yang belum terpakai) diisi lebih dulu; baru setelah itu melanjutkan
+// nomor tertinggi. Di HP (data hanya sebagian yang dimuat) nomor selalu melanjutkan nomor tertinggi. ID dokumen = nomor tiket, jadi dokumen lama
+// dipindah ke nomor baru lewat transaksi (seperti saat kategori diganti), lalu dokumen lama dihapus.
+// Mengembalikan { done, failed }.
+async function assignMissingKejadianTickets(ids, onProgress) {
+  if (!canChangeKejadianRoute(window.__activeUser)) throw new Error("Hanya Super Admin yang boleh membuat nomor tiket.");
+  const col = db.collection(COL.KEJADIAN);
+  const targets = store.kejadian.filter(k => ids.includes(k.id) && !k.ticketId)
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  const slots = {};
+  const slotFor = async (code, prefix) => {
+    const key = prefix + "-" + code;
+    if (!slots[key]) {
+      const re = new RegExp("^" + prefix + "-" + code + "-(\\d+)$");
+      const used = new Set();
+      let max = 0;
+      store.kejadian.forEach(x => { const m = re.exec(x.ticketId || ""); if (m) { const n = parseInt(m[1], 10); used.add(n); max = Math.max(max, n); } });
+      try {
+        const top = await withTimeout(col.where(firebase.firestore.FieldPath.documentId(), ">=", key + "-").where(firebase.firestore.FieldPath.documentId(), "<", key + "-\uf8ff").orderBy(firebase.firestore.FieldPath.documentId(), "desc").limit(1).get(), 20000, "Gagal membaca nomor tiket dari server");
+        top.forEach(d => { const m = /-(\d+)$/.exec(d.id); if (m) { const n = parseInt(m[1], 10); used.add(n); max = Math.max(max, n); } });
+      } catch (e) {/* abaikan: nomor tetap dijaga transaksi di bawah */}
+      slots[key] = { used, max };
+    }
+    return slots[key];
+  };
+  // Nomor bebas terkecil (mengisi nomor kosong dari awal); di HP mulai dari nomor tertinggi + 1
+  const nextFree = slot => { let n = _isPhone ? slot.max + 1 : 1; while (slot.used.has(n)) n++; return n; };
+  let done = 0, failed = 0;
+  for (const k of targets) {
+    try {
+      assertUserAreaOwned(k.userId);
+      const code = kejadianTicketCode(k.category);
+      const prefix = kejadianTicketPrefix({ id: k.userId });
+      const slot = await slotFor(code, prefix);
+      let seq = nextFree(slot);
+      const oldRef = col.doc(k.id);
+      let moved = null;
+      for (let tries = 0; tries < 60 && !moved; tries++) {
+        const newId = formatKejadianTicketId(code, seq, prefix);
+        const doc = { ...k, id: newId, ticketId: newId, ticketCode: code, ticketPrefix: prefix, ticketSeq: seq, previousTicketId: k.id, ticketBackfilled: true };
+        const newRef = col.doc(newId);
+        let ok;
+        try {
+          ok = await withTimeout(db.runTransaction(async tx => {
+            const snap = await tx.get(newRef);
+            if (snap.exists) return false;
+            tx.set(newRef, doc);
+            tx.delete(oldRef);
+            return true;
+          }), 20000, "Gagal membuat nomor tiket di server");
+        } catch (err) {
+          if (err && err.code === "permission-denied" && tries === 0) {
+            const batch = db.batch();
+            batch.set(newRef, doc); batch.delete(oldRef);
+            await withTimeout(batch.commit(), 20000, "Gagal membuat nomor tiket di server");
+            ok = true;
+          } else throw err;
+        }
+        if (ok) moved = doc; else { slot.used.add(seq); seq = nextFree(slot); }
+      }
+      if (!moved) throw new Error("nomor tidak tersedia");
+      slot.used.add(seq); slot.max = Math.max(slot.max, seq);
+      store.kejadian = [...store.kejadian.filter(x => x.id !== k.id && x.id !== moved.id), moved];
+      _notifyStore();
+      done++;
+    } catch (err) {
+      console.warn("Gagal membuat nomor tiket untuk laporan", k.id, err);
+      failed++;
+    }
+    if (onProgress) onProgress(done + failed, targets.length);
+  }
+  return { done, failed };
+}
+
+// Super Admin: rapikan SEMUA nomor tiket (yang sudah ada maupun yang belum bernomor) supaya berurutan sesuai tanggal laporan.
+// Per kombinasi awalan area + kode kategori, laporan diurutkan dari yang paling lama (semua status, termasuk Selesai) lalu
+// diberi nomor 001, 002, 003, dst. tanpa celah. Karena ID dokumen = nomor tiket, dokumen dipindah ke ID baru lewat transaksi
+// (dokumen lama dihapus). Nomor saling bertukar dihandle lewat ID sementara. Nomor lama disimpan di previousTicketId.
+// Hanya dari komputer (di HP data laporan hanya dimuat sebagian). Mengembalikan { moved, unchanged, failed, mapping }.
+async function renumberAllKejadianTickets(onProgress) {
+  if (!canChangeKejadianRoute(window.__activeUser)) throw new Error("Hanya Super Admin yang boleh merapikan nomor tiket.");
+  if (_isPhone) throw new Error("Rapikan nomor tiket dari komputer, karena di HP hanya sebagian laporan yang dimuat.");
+  const col = db.collection(COL.KEJADIAN);
+  const groups = {};
+  store.kejadian.forEach(k => {
+    try { assertUserAreaOwned(k.userId); } catch (e) { return; }
+    const code = kejadianTicketCode(k.category);
+    const prefix = kejadianTicketPrefix({ id: k.userId });
+    const key = prefix + "|" + code;
+    (groups[key] = groups[key] || { code, prefix, items: [] }).items.push(k);
+  });
+  const plan = [];
+  Object.values(groups).forEach(g => {
+    g.items.slice().sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id))).forEach((k, i) => {
+      plan.push({ code: g.code, prefix: g.prefix, seq: i + 1, finalId: formatKejadianTicketId(g.code, i + 1, g.prefix), cur: k.id, orig: k.ticketId || k.id, title: kejadianTitle(k), date: k.createdAt });
+    });
+  });
+  let moved = 0, unchanged = 0, failed = 0, finished = 0;
+  const mapping = [];
+  const tick = () => { finished++; if (onProgress) onProgress(finished, plan.length); };
+  const fieldsOf = pl => ({ ticketId: pl.finalId, ticketCode: pl.code, ticketPrefix: pl.prefix, ticketSeq: pl.seq });
+  // pindahkan satu dokumen ke ID baru (tidak menimpa dokumen lain); null kalau ID tujuan sudah terpakai
+  const moveDoc = async (cur, targetId, patch) => {
+    if (store.kejadian.some(x => x.id === targetId)) return null;
+    const oldRef = col.doc(cur.id), newRef = col.doc(targetId);
+    const doc = { ...cur, ...patch, id: targetId };
+    let ok;
+    try {
+      ok = await withTimeout(db.runTransaction(async tx => {
+        const snap = await tx.get(newRef);
+        if (snap.exists) return false;
+        tx.set(newRef, doc);
+        tx.delete(oldRef);
+        return true;
+      }), 30000, "Gagal memindahkan nomor tiket di server");
+    } catch (err) {
+      if (err && err.code === "permission-denied") {
+        const batch = db.batch();
+        batch.set(newRef, doc); batch.delete(oldRef);
+        await withTimeout(batch.commit(), 30000, "Gagal memindahkan nomor tiket di server");
+        ok = true;
+      } else throw err;
+    }
+    if (!ok) return null;
+    store.kejadian = [...store.kejadian.filter(x => x.id !== cur.id && x.id !== targetId), doc];
+    _notifyStore();
+    return doc;
+  };
+  // 1) yang ID-nya sudah benar: cukup pastikan field tiketnya sinkron
+  let pending = [];
+  for (const pl of plan) {
+    if (pl.cur !== pl.finalId) { pending.push(pl); continue; }
+    const k = store.kejadian.find(x => x.id === pl.cur);
+    try {
+      if (k && (k.ticketId !== pl.finalId || k.ticketCode !== pl.code || k.ticketPrefix !== pl.prefix || k.ticketSeq !== pl.seq)) {
+        const patch = fieldsOf(pl);
+        await withTimeout(col.doc(k.id).update(patch), 20000, "Gagal menyimpan nomor tiket");
+        store.kejadian = store.kejadian.map(x => x.id === k.id ? { ...x, ...patch } : x);
+        _notifyStore();
+      }
+      unchanged++;
+    } catch (err) { console.warn("Gagal sinkron nomor tiket", pl.cur, err); failed++; }
+    tick();
+  }
+  // 2) yang perlu pindah: ulangi sampai semua ID tujuan bebas; kalau saling mengunci (siklus), satu dipindah ke ID sementara dulu
+  let guard = pending.length * 3 + 20;
+  while (pending.length && guard-- > 0) {
+    let progressed = false;
+    for (const pl of [...pending]) {
+      if (store.kejadian.some(x => x.id === pl.finalId && x.id !== pl.cur)) continue; // ID tujuan masih dipakai dokumen lain
+      const cur = store.kejadian.find(x => x.id === pl.cur);
+      if (!cur) { pending = pending.filter(q => q !== pl); failed++; tick(); continue; }
+      try {
+        const doc = await moveDoc(cur, pl.finalId, { ...fieldsOf(pl), previousTicketId: pl.orig, ticketRenumbered: true });
+        pending = pending.filter(q => q !== pl);
+        if (doc) { pl.cur = pl.finalId; moved++; mapping.push({ oldId: pl.orig, newId: pl.finalId, title: pl.title, date: pl.date }); progressed = true; }
+        else failed++;
+      } catch (err) {
+        console.warn("Gagal memindahkan nomor tiket", pl.cur, err);
+        pending = pending.filter(q => q !== pl); failed++;
+      }
+      tick();
+    }
+    if (!progressed && pending.length) {
+      const pl = pending[0];
+      const cur = store.kejadian.find(x => x.id === pl.cur);
+      const tmpId = "tmp-" + Date.now().toString(36) + "-" + pl.seq;
+      try {
+        const doc = cur ? await moveDoc(cur, tmpId, { ...fieldsOf(pl), previousTicketId: pl.orig, ticketRenumbered: true }) : null;
+        if (doc) pl.cur = tmpId; else { pending = pending.filter(q => q !== pl); failed++; tick(); }
+      } catch (err) { pending = pending.filter(q => q !== pl); failed++; tick(); }
+    }
+  }
+  failed += pending.length;
+  return { moved, unchanged, failed, mapping };
 }
 
 // Hapus permanen satu laporan kejadian (beserta foto & riwayat update, karena semuanya satu dokumen)
@@ -15709,7 +15890,29 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
   const bulanIni = reports.filter(k => String(k.createdAt || "").slice(0, 7) === todayDateStrWITA(getTrustedNow()).slice(0, 7)).length;
   const pct = n => total ? Math.round(n / total * 100) : 0;
   const review = inRange.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).sort((a, b) => (b.darurat ? 1 : 0) - (a.darurat ? 1 : 0) || (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 4);
-  const cats = KEJADIAN_CATEGORIES.map(c => [c, inRange.filter(k => k.category === c || (c === "FO Cut" && k.category === "Gangguan OSP")).length]).filter(x => x[1] > 0);
+  // Dihitung dari data sebenarnya (termasuk kategori lama yang sudah dihapus dari pilihan, mis. Kabel Laut), "Gangguan OSP" dihitung FO Cut
+  const cats = (() => {
+    const m = {};
+    inRange.forEach(k => { const c = k.category === "Gangguan OSP" ? "FO Cut" : (k.category || "Lainnya"); m[c] = (m[c] || 0) + 1; });
+    return Object.entries(m).sort((a, b) => b[1] - a[1]);
+  })();
+  const CAT_COLORS = ["#0f1b33", "#f59e0b", "#3b82f6", "#10b981", "#ef4444", "#8b5cf6", "#64748b"];
+  const catDonut = (() => {
+    const R = 62, SW = 24, C = 2 * Math.PI * R;
+    let acc = 0;
+    const segs = cats.map(([c, n], i) => {
+      const len = n / total * C;
+      const shown = cats.length > 1 ? Math.max(len - 2, 0.5) : len;
+      const el = h("circle", { key: c, cx: 80, cy: 80, r: R, fill: "none", stroke: CAT_COLORS[i % CAT_COLORS.length], strokeWidth: SW, strokeDasharray: shown + " " + (C - shown), strokeDashoffset: -acc, transform: "rotate(-90 80 80)" });
+      acc += len;
+      return el;
+    });
+    return h("svg", { viewBox: "0 0 160 160", width: 176, height: 176, role: "img", "aria-label": "Diagram laporan kejadian per kategori" },
+      h("circle", { cx: 80, cy: 80, r: R, fill: "none", stroke: "var(--slate-mist)", strokeWidth: SW }),
+      ...segs,
+      h("text", { x: 80, y: 82, textAnchor: "middle", fontSize: 30, fontWeight: 700, fill: "currentColor" }, total),
+      h("text", { x: 80, y: 100, textAnchor: "middle", fontSize: 11, fill: "currentColor", opacity: 0.6 }, "laporan"));
+  })();
   const initials = n => String(n || "?").split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase();
   const Kpi = (label, n, d, hl) => h("div", { className: "kj-kpi kj-go" + (hl ? " hl" : ""), ...goProps }, h("div", { className: "l" }, label), h("div", { className: "v" }, h("span", { className: "n" }, n), d ? h("span", { className: "d" }, d) : null));
   const Stage = (pill, cls, n, bar, hl) => h("div", { className: "kj-stage kj-go", ...goProps }, h("div", null, h("span", { className: "kj-pill " + cls }, pill), h("span", { className: "pc" }, pct(n) + "%")), h("div", { className: "kj-bar" + (hl ? " lm" : "") }, h("i", { style: { height: Math.max(total ? pct(n) : 0, n ? 12 : 4) + "%" } })), h("div", { className: "big" }, n, h("small", null, "laporan")));
@@ -15751,10 +15954,14 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
               h("div", { className: "s" }, k.title || k.note),
               h("div", null, k.darurat ? h("span", { className: "kj-tag r" }, "Darurat") : null, h("span", { className: "kj-tag kj-st-" + k.status }, KEJADIAN_STATUS_LABEL[k.status]), k.category ? h("span", { className: "kj-tag n" }, k.category) : null)),
             h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau")))),
-      h("div", { className: "kj-card" },
+      h("div", { className: "kj-card", style: { display: "flex", flexDirection: "column" } },
         h("div", { className: "kj-head", style: { marginBottom: 6 } }, h("div", null, h("h2", { className: "kj-go", style: { fontSize: 16 }, ...goProps }, "Per kategori", " →"), h("p", null, total + " laporan"))),
         cats.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan pada periode ini.") :
-          cats.map(([c, n]) => h("div", { key: c, className: "kj-cat" }, h("span", null, c), h("b", null, n))))));
+          h("div", { style: { flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 18 } },
+            h("div", { style: { display: "flex", justifyContent: "center" } }, catDonut),
+            h("div", null, cats.map(([c, n], i) => h("div", { key: c, className: "kj-cat" },
+              h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: CAT_COLORS[i % CAT_COLORS.length] } }), c),
+              h("b", null, n + " \u00b7 " + pct(n) + "%"))))))));
 }
 function AdminDashboard({
   onNavigate
@@ -19190,6 +19397,59 @@ function KejadianPage() {
   const [page, setPage] = useState(1);
   const all = useMemo(() => getKejadianReports().filter(k => inNotifScope(k.userId, user) && userInArea(k.userId, areaFilter)), [store.kejadian, store.records, store.settings, areaFilter]);
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const [ticketProg, setTicketProg] = useState("");
+  const missingTicketCount = all.filter(k => !k.ticketId).length;
+  // Otomatis (Super Admin): laporan lama tanpa nomor langsung diberi nomor saat halaman dibuka, tanpa perlu klik tombol.
+  const autoTriedRef = useRef(new Set());
+  useEffect(() => {
+    if (!canChangeKejadianRoute(user) || ticketBusy) return undefined;
+    const pending = all.filter(k => !k.ticketId && !autoTriedRef.current.has(k.id)).map(k => k.id);
+    if (!pending.length) return undefined;
+    const t = setTimeout(async () => { // tunggu sebentar supaya data laporan selesai dimuat
+      pending.forEach(id => autoTriedRef.current.add(id));
+      setTicketBusy(true);
+      try { await assignMissingKejadianTickets(pending); }
+      catch (err) { setActionError((err && err.message) || "Gagal membuat nomor tiket otomatis."); }
+      finally { setTicketBusy(false); }
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [missingTicketCount, ticketBusy, user && user.id]);
+  async function renumberAll() {
+    if (ticketBusy) return;
+    const n = all.length;
+    if (!window.confirm("Rapikan SEMUA nomor tiket (" + n + " laporan)?\n\n- Nomor diurutkan ulang dari laporan paling lama, per awalan area + kode kategori, tanpa celah: 001, 002, 003, dst.\n- Laporan yang SUDAH punya nomor juga bisa berganti nomor.\n- Laporan selesai ikut diurutkan.\n- Tidak bisa dibatalkan; nomor lama disimpan di data dan daftar nomor lama -> baru diunduh sebagai file CSV.\n\nPastikan sudah backup data, lalu lanjutkan?")) return;
+    setTicketBusy(true); setActionError(""); setTicketProg("");
+    try {
+      const r = await renumberAllKejadianTickets((d, t) => setTicketProg(d + "/" + t));
+      if (r.mapping.length) {
+        try {
+          const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+          const csv = "\ufeff" + ["Nomor lama,Nomor baru,Judul,Tanggal lapor"].concat(r.mapping.map(m => [m.oldId, m.newId, m.title, m.date].map(q).join(","))).join("\r\n");
+          const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+          const a = document.createElement("a");
+          a.href = url; a.download = "pemetaan-nomor-tiket-" + new Date().toISOString().slice(0, 10) + ".csv";
+          document.body.appendChild(a); a.click();
+          setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+        } catch (e) {}
+      }
+      window.alert(r.moved + " laporan berganti nomor, " + r.unchanged + " sudah sesuai." + (r.failed ? "\n" + r.failed + " laporan gagal, coba lagi." : ""));
+    } catch (err) {
+      setActionError((err && err.message) || "Gagal merapikan nomor tiket. Coba lagi.");
+    } finally { setTicketBusy(false); setTicketProg(""); }
+  }
+  async function fillMissingTickets() {
+    const list = all.filter(k => !k.ticketId);
+    if (!list.length || ticketBusy) return;
+    if (!window.confirm("Buat nomor tiket untuk " + list.length + " laporan lama yang belum punya nomor?\n\nNomor diurutkan dari laporan paling lama (termasuk yang sudah selesai), nomor kosong dari awal diisi lebih dulu, kode mengikuti kategori, dan awalan mengikuti area pelapor.")) return;
+    setTicketBusy(true); setActionError("");
+    try {
+      const r = await assignMissingKejadianTickets(list.map(k => k.id));
+      window.alert(r.done + " laporan sudah diberi nomor tiket." + (r.failed ? "\n" + r.failed + " laporan gagal, coba lagi." : ""));
+    } catch (err) {
+      setActionError((err && err.message) || "Gagal membuat nomor tiket. Coba lagi.");
+    } finally { setTicketBusy(false); }
+  }
   function exportPdfBy(mode) {
     setPdfMenuOpen(false);
     const done = k => k.status === KEJADIAN_STATUS.SELESAI;
@@ -19327,7 +19587,7 @@ function KejadianPage() {
       flexWrap: "wrap"
     }
   }, hh("div", { className: "ot-search", style: { minWidth: 260 } }, hh("span", null, hh(Icon, { name: "search", size: 15 })),
-    hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur, lokasi…", onChange: e => { setQ(e.target.value); setPage(1); } })), /*#__PURE__*/React.createElement(Button, {
+    hh("input", { className: "input", value: q, placeholder: "Cari tiket, pelapor, judul, jalur, lokasi…", onChange: e => { setQ(e.target.value); setPage(1); } })), canChangeKejadianRoute(user) && missingTicketCount > 0 && hh(Button, { variant: "outline", size: "sm", onClick: fillMissingTickets, disabled: ticketBusy }, ticketBusy ? "Membuat nomor…" : "Buat nomor tiket (" + missingTicketCount + ")"), canChangeKejadianRoute(user) && !_isPhone && hh(Button, { variant: "outline", size: "sm", onClick: renumberAll, disabled: ticketBusy }, ticketBusy && ticketProg ? "Merapikan… " + ticketProg : "Rapikan nomor tiket"), /*#__PURE__*/React.createElement(Button, {
     variant: "outline",
     size: "sm",
     onClick: () => exportKejadianToExcel(all, "laporan-kejadian" + (areaFilter !== "all" && getAreaName(areaFilter) ? "-" + getAreaName(areaFilter).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : ""))
@@ -21817,7 +22077,7 @@ function PanduanPage() {
 
   const kejadianSection = React.createElement(GuideSection, { icon: "alert-triangle", title: "Laporan Kejadian: Baru \u2192 Diproses \u2192 Selesai" },
     React.createElement("p", null, "Laporan kejadian dibuat dan diperbarui oleh karyawan pelapor. Admin hanya memantau laporan dan perkembangannya (tidak mengubah status). Selain pelapor, karyawan yang ditandai Leader Team juga bisa memproses, mengupdate, dan menyelesaikan laporan anggota lain di area utama yang sama dengannya (laporan area lain tidak tampil dan tidak bisa diproses); mereka melihat laporan tim di kartu \"Laporan Kejadian Tim\" pada halaman Patroli. Nama yang tercatat di riwayat adalah nama yang melakukan update."),
-    React.createElement("p", null, "Setiap laporan berbentuk tiket: nomor tiket otomatis (format AwalanArea-KodeKategori-Urutan, mis. NIT-FO-001 atau NITA-FO-001; awalan mengikuti area pelapor (bawaannya NIT = Timur, NITA = Tengah, NIB = Barat, dan bisa diganti di Pengaturan \u2192 Area pada kolom \"Awalan tiket\", berlaku untuk laporan baru); kode kategori: FO, PRK, KBL, PPK, LNY; nomor urut jalan sendiri per kategori; tiket lama berformat NIT-TahunBulanTanggal-Urutan atau berkode OSP tidak diubah), Kategori (FO Cut, Gangguan Perangkat, Kabel Laut, Pekerjaan Pihak Ketiga, atau Lainnya; laporan lama berkategori \"Gangguan OSP\" tetap terbaca dan dihitung sebagai FO Cut), Prioritas (Rendah, Sedang, Tinggi), Judul, Kronologi, OSP / jalur terkait (opsional), lokasi, foto, dan riwayat tindakan. Judul dan kronologi wajib diisi saat melapor. Laporan lama yang dibuat sebelum format ini tetap tampil tanpa nomor tiket."),
+    React.createElement("p", null, "Setiap laporan berbentuk tiket: nomor tiket otomatis (format AwalanArea-KodeKategori-Urutan, mis. NIT-FO-001 atau NITA-FO-001; awalan mengikuti area pelapor (bawaannya NIT = Timur, NITA = Tengah, NIB = Barat, dan bisa diganti di Pengaturan \u2192 Area pada kolom \"Awalan tiket\", berlaku untuk laporan baru); kode kategori: FO, PPK, LNY; nomor urut jalan sendiri per kategori; tiket lama berformat NIT-TahunBulanTanggal-Urutan atau berkode OSP tidak diubah), Kategori (FO Cut, Pekerjaan Pihak Ketiga, atau Lainnya; laporan lama berkategori Gangguan Perangkat atau Kabel Laut tetap terbaca; laporan lama berkategori \"Gangguan OSP\" tetap terbaca dan dihitung sebagai FO Cut), Prioritas (Rendah, Sedang, Tinggi), Judul, Kronologi, OSP / jalur terkait (opsional), lokasi, foto, dan riwayat tindakan. Judul dan kronologi wajib diisi saat melapor. Laporan lama yang dibuat sebelum format ini tetap tampil tanpa nomor tiket."),
     React.createElement(GuideBadgeRow, { label: "Baru", color: "var(--red)", bg: "var(--red-soft)", desc: "Laporan baru dikirim petugas. Belum ada tindakan." }),
     React.createElement(GuideBadgeRow, { label: "Diproses", color: "var(--amber)", bg: "var(--amber-soft)", desc: "Petugas menandai laporan sedang ditangani. Selama belum tuntas, status tetap Diproses dan petugas bisa menambah Update Progres dari hari ke hari (mis. menunggu material, lanjut besok), boleh disertai foto." }),
     React.createElement(GuideBadgeRow, { label: "Selesai", color: "var(--navy-700)", bg: "var(--slate-mist)", desc: "Petugas menyelesaikan laporan setelah kejadian tuntas, boleh disertai catatan penyelesaian." }),
