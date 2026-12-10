@@ -15933,6 +15933,106 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
         h("div", { style: { height: 8, borderRadius: 999, background: "var(--slate-mist)", overflow: "hidden" } },
           h("i", { style: { display: "block", height: "100%", width: Math.max(6, Math.round(n / ospTop[0][1] * 100)) + "%", borderRadius: 999, background: i === 0 ? "#f59e0b" : "#0f1b33" } })))));
   const initials = n => String(n || "?").split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase();
+  // ===== Analitik penanganan: waktu respon & penyelesaian, tren masuk vs selesai, laporan macet =====
+  const toTs = v => { const t = Date.parse(v); return isNaN(t) ? null : t; };
+  const respTs = k => { const tl = kejadianTimeline(k).filter(r => r.time); const f = tl.find(r => r.type === "proses"); return toTs(f ? f.time : k.handledAt); };
+  const finTs = k => {
+    if (k.status !== KEJADIAN_STATUS.SELESAI) return null;
+    const tl = kejadianTimeline(k).filter(r => r.time && r.type === "selesai");
+    const last = tl.length ? tl[tl.length - 1].time : null;
+    return toTs(last || k.finishedAt || k.updatedAt || k.createdAt);
+  };
+  const median = arr => { if (!arr.length) return null; const a = arr.slice().sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+  const fmtDur = ms => {
+    if (ms == null) return "-";
+    const hrs = ms / 3600000;
+    if (hrs < 1) return "<1 jam";
+    if (hrs < 48) return Math.round(hrs) + " jam";
+    return (Math.round(hrs / 24 * 10) / 10).toString().replace(".", ",") + " hari";
+  };
+  const respList = [], resList = [];
+  const resByCat = {};
+  inRange.forEach(k => {
+    const c = toTs(k.createdAt); if (c == null) return;
+    const r = respTs(k); if (r != null && r >= c) respList.push(r - c);
+    const f = finTs(k);
+    if (f != null && f >= c) { resList.push(f - c); const cat = k.category === "Gangguan OSP" ? "FO Cut" : (k.category || "Lainnya"); (resByCat[cat] = resByCat[cat] || []).push(f - c); }
+  });
+  const medResp = median(respList), medRes = median(resList);
+  const catRes = Object.entries(resByCat).map(([c, a]) => [c, median(a), a.length]).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const DAY = 86400000, WEEK = 7 * DAY;
+  const weekStart = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
+  const wk0 = weekStart(now);
+  const weeks = Array.from({ length: 8 }, (_, i) => wk0 - (7 - i) * WEEK).map(w => {
+    const e = w + WEEK;
+    return {
+      w,
+      masuk: reports.filter(k => { const c = toTs(k.createdAt); return c != null && c >= w && c < e; }).length,
+      selesai: reports.filter(k => { const f = finTs(k); return f != null && f >= w && f < e; }).length,
+      backlog: reports.filter(k => { const c = toTs(k.createdAt); if (c == null || c >= e) return false; const f = finTs(k); return !(f != null && f < e); }).length
+    };
+  });
+  const trendChart = (() => {
+    const W = 560, H = 210, L = 30, B = 30, T = 14, ph = H - B - T, pw = W - L - 8;
+    const mx = Math.max(1, ...weeks.map(x => Math.max(x.masuk, x.selesai, x.backlog)));
+    const gw = pw / weeks.length, bw = Math.min(22, gw / 3);
+    const y = v => T + ph - v / mx * ph;
+    const lbl = w => new Date(w).toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+    const line = weeks.map((x, i) => (L + gw * i + gw / 2) + "," + y(x.backlog)).join(" ");
+    return h("svg", { viewBox: "0 0 " + W + " " + H, width: "100%", role: "img", "aria-label": "Grafik laporan masuk, selesai, dan tumpukan per minggu", style: { maxWidth: "100%", height: "auto" } },
+      [0, 0.5, 1].map(f => h("line", { key: "g" + f, x1: L, x2: W - 8, y1: y(mx * f), y2: y(mx * f), stroke: "var(--slate-mist)", strokeWidth: 1 })),
+      [0, 0.5, 1].map(f => h("text", { key: "t" + f, x: L - 6, y: y(mx * f) + 3, textAnchor: "end", fontSize: 10, fill: "currentColor", opacity: 0.55 }, Math.round(mx * f))),
+      weeks.map((x, i) => {
+        const cx = L + gw * i + gw / 2;
+        return h("g", { key: x.w },
+          h("rect", { x: cx - bw - 1, y: y(x.masuk), width: bw, height: Math.max(0, T + ph - y(x.masuk)), rx: 3, fill: "#0f1b33" }),
+          h("rect", { x: cx + 1, y: y(x.selesai), width: bw, height: Math.max(0, T + ph - y(x.selesai)), rx: 3, fill: "#f59e0b" }),
+          x.masuk > 0 && h("text", { x: cx - bw / 2 - 1, y: y(x.masuk) - 4, textAnchor: "middle", fontSize: 10, fontWeight: 600, fill: "currentColor" }, x.masuk),
+          x.selesai > 0 && h("text", { x: cx + bw / 2 + 1, y: y(x.selesai) - 4, textAnchor: "middle", fontSize: 10, fontWeight: 600, fill: "currentColor" }, x.selesai),
+          h("text", { x: cx, y: H - 10, textAnchor: "middle", fontSize: 10, fill: "currentColor", opacity: 0.6 }, lbl(x.w)));
+      }),
+      h("polyline", { points: line, fill: "none", stroke: "#3b82f6", strokeWidth: 2, strokeDasharray: "5 4" }),
+      weeks.map((x, i) => h("circle", { key: "b" + x.w, cx: L + gw * i + gw / 2, cy: y(x.backlog), r: 3, fill: "#3b82f6" })));
+  })();
+  const legendDot = (c, t, dashed) => h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 } }, h("i", { style: { width: dashed ? 14 : 10, height: dashed ? 0 : 10, borderRadius: 3, background: dashed ? "transparent" : c, borderTop: dashed ? "2px dashed " + c : "none" } }), t);
+  const metric = (label, val, sub) => h("div", { style: { flex: "1 1 120px", minWidth: 0, padding: "12px 14px", borderRadius: 16, background: "var(--slate-mist)" } },
+    h("div", { style: { fontSize: 12, opacity: 0.7 } }, label),
+    h("div", { style: { fontSize: 24, fontWeight: 700, margin: "6px 0 2px", letterSpacing: "-0.02em" } }, val),
+    h("div", { style: { fontSize: 11.5, opacity: 0.6 } }, sub));
+  const analyticsGrid = h("div", { className: "kj-grid" },
+    h("div", { className: "kj-card" },
+      h("div", { className: "kj-head", style: { marginBottom: 8 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Tren laporan per minggu"), h("p", null, "8 minggu terakhir · laporan masuk, selesai, dan yang masih menumpuk"))),
+      h("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 6 } }, legendDot("#0f1b33", "Masuk"), legendDot("#f59e0b", "Selesai"), legendDot("#3b82f6", "Belum selesai (akhir minggu)", true)),
+      trendChart),
+    h("div", { className: "kj-card" },
+      h("div", { className: "kj-head", style: { marginBottom: 10 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Waktu penanganan"), h("p", null, "Median · sesuai periode yang dipilih"))),
+      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 } },
+        metric("Respon pertama", fmtDur(medResp), respList.length + " laporan diproses"),
+        metric("Sampai selesai", fmtDur(medRes), resList.length + " laporan selesai")),
+      catRes.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan selesai pada periode ini.") :
+        h("div", null, h("div", { style: { fontSize: 12.5, fontWeight: 700, marginBottom: 4 } }, "Lama penyelesaian per kategori"),
+          catRes.map(([c, m, n]) => h("div", { key: c, className: "kj-cat" }, h("span", null, c), h("b", null, fmtDur(m) + " \u00b7 " + n + " laporan"))))));
+  // Laporan belum selesai yang sudah lama tanpa update (semua periode)
+  const IDLE_MIN = 3;
+  const stuck = reports.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).map(k => {
+    const times = [toTs(k.createdAt)].concat(kejadianTimeline(k).map(r => toTs(r.time))).filter(t => t != null);
+    const last = times.length ? Math.max(...times) : null;
+    const c = toTs(k.createdAt);
+    return { k, idle: last == null ? 0 : Math.floor((now - last) / DAY), age: c == null ? 0 : Math.floor((now - c) / DAY) };
+  }).filter(x => x.idle >= IDLE_MIN).sort((a, b) => b.idle - a.idle).slice(0, 5);
+  const macetCard = h("div", { className: "kj-card" },
+    h("div", { className: "kj-head", style: { marginBottom: 12 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Perlu perhatian"), h("p", null, "Belum selesai dan lama tanpa update (" + IDLE_MIN + " hari atau lebih)")), h("button", { className: "kj-btn", onClick: () => onNavigate && onNavigate("kejadian") }, "Semua laporan")),
+    stuck.length === 0 ? h("p", { className: "kj-empty" }, "Tidak ada laporan yang macet. Semua laporan aktif ada update dalam " + IDLE_MIN + " hari terakhir.") :
+      stuck.map(({ k, idle, age }) => h("div", { key: k.id, className: "kj-row" },
+        h("div", { className: "kj-av" }, initials(k.userName)),
+        h("div", { style: { flex: 1, minWidth: 0 } },
+          h("div", { className: "t" }, k.ticketId || k.userName, kejadianRouteNamesText(k) ? " \u00b7 " + kejadianRouteNamesText(k) : ""),
+          h("div", { className: "s" }, k.title || k.note),
+          h("div", null,
+            h("span", { className: "kj-tag " + (idle >= 7 ? "r" : "n") }, k.status === KEJADIAN_STATUS.BARU ? "Belum diproses " + idle + " hari" : idle + " hari tanpa update"),
+            h("span", { className: "kj-tag n" }, "Umur " + age + " hari"),
+            k.category ? h("span", { className: "kj-tag n" }, k.category) : null)),
+        h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau"))));
   const Kpi = (label, n, d, hl) => h("div", { className: "kj-kpi kj-go" + (hl ? " hl" : ""), ...goProps }, h("div", { className: "l" }, label), h("div", { className: "v" }, h("span", { className: "n" }, n), d ? h("span", { className: "d" }, d) : null));
   const Stage = (pill, cls, n, bar, hl) => h("div", { className: "kj-stage kj-go", ...goProps }, h("div", null, h("span", { className: "kj-pill " + cls }, pill), h("span", { className: "pc" }, pct(n) + "%")), h("div", { className: "kj-bar" + (hl ? " lm" : "") }, h("i", { style: { height: Math.max(total ? pct(n) : 0, n ? 12 : 4) + "%" } })), h("div", { className: "big" }, n, h("small", null, "laporan")));
   if (total === 0) {
@@ -15984,7 +16084,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
             h("div", { style: { display: "flex", justifyContent: "center" } }, catDonut),
             h("div", null, cats.map(([c, n], i) => h("div", { key: c, className: "kj-cat" },
               h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: CAT_COLORS[i % CAT_COLORS.length] } }), c),
-              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock)))));
+              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock)))), analyticsGrid, macetCard);
 }
 function AdminDashboard({
   onNavigate
