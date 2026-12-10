@@ -15884,8 +15884,6 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
   const go = () => onNavigate && onNavigate("kejadian");
   const goProps = { role: "button", tabIndex: 0, title: "Buka menu Laporan Kejadian", onClick: go, onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } } };
   const [range, setRange] = useState("30");
-  const [trendView, setTrendView] = useState("flow");
-  const [handlingSort, setHandlingSort] = useState("slow");
   const now = Date.now();
   const cut = range === "all" ? 0 : now - Number(range) * 86400000;
   const inRange = reports.filter(k => { const t = new Date(k.createdAt).getTime(); return isNaN(t) || t >= cut; });
@@ -15903,16 +15901,13 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
     return Object.entries(m).sort((a, b) => b[1] - a[1]);
   })();
   const CAT_COLORS = ["#0f1b33", "#f59e0b", "#3b82f6", "#10b981", "#ef4444", "#8b5cf6", "#64748b"];
-  // Warna tetap per kategori (oranye khusus FO Cut), supaya tidak berubah mengikuti urutan jumlah
-  const CAT_FIXED = { "FO Cut": "#f59e0b", "Pekerjaan Pihak Ketiga": "#0f1b33", "Lainnya": "#64748b", "Gangguan Perangkat": "#8b5cf6", "Kabel Laut": "#3b82f6" };
-  const catColor = name => CAT_FIXED[name] || "#94a3b8";
   const catDonut = (() => {
     const R = 62, SW = 24, C = 2 * Math.PI * R;
     let acc = 0;
     const segs = cats.map(([c, n], i) => {
       const len = n / total * C;
       const shown = cats.length > 1 ? Math.max(len - 2, 0.5) : len;
-      const el = h("circle", { key: c, cx: 80, cy: 80, r: R, fill: "none", stroke: catColor(c), strokeWidth: SW, strokeDasharray: shown + " " + (C - shown), strokeDashoffset: -acc, transform: "rotate(-90 80 80)" });
+      const el = h("circle", { key: c, cx: 80, cy: 80, r: R, fill: "none", stroke: CAT_COLORS[i % CAT_COLORS.length], strokeWidth: SW, strokeDasharray: shown + " " + (C - shown), strokeDashoffset: -acc, transform: "rotate(-90 80 80)" });
       acc += len;
       return el;
     });
@@ -15933,198 +15928,11 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
     ospTop.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan dengan jalur OSP.") :
       ospTop.map(([r, n], i) => h("div", { key: r, style: { marginBottom: 8 } },
         h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, marginBottom: 4 } },
-          h("span", { style: { overflowWrap: "anywhere", fontWeight: n === ospTop[0][1] ? 700 : 500 } }, (1 + ospTop.filter(x => x[1] > n).length) + ". " + r),
+          h("span", { style: { overflowWrap: "anywhere", fontWeight: i === 0 ? 700 : 500 } }, (i + 1) + ". " + r),
           h("b", null, n + " laporan")),
         h("div", { style: { height: 8, borderRadius: 999, background: "var(--slate-mist)", overflow: "hidden" } },
-          h("i", { style: { display: "block", height: "100%", width: Math.max(6, Math.round(n / ospTop[0][1] * 100)) + "%", borderRadius: 999, background: n === ospTop[0][1] ? "#0f766e" : "#5fb3ac" } })))));
+          h("i", { style: { display: "block", height: "100%", width: Math.max(6, Math.round(n / ospTop[0][1] * 100)) + "%", borderRadius: 999, background: i === 0 ? "#f59e0b" : "#0f1b33" } })))));
   const initials = n => String(n || "?").split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase();
-  // ===== Analitik penanganan: waktu respon & penyelesaian, tren masuk vs selesai, laporan macet =====
-  const toTs = v => { const t = Date.parse(v); return isNaN(t) ? null : t; };
-  const respTs = k => { const tl = kejadianTimeline(k).filter(r => r.time); const f = tl.find(r => r.type === "proses"); return toTs(f ? f.time : k.handledAt); };
-  const finTs = k => {
-    if (k.status !== KEJADIAN_STATUS.SELESAI) return null;
-    const tl = kejadianTimeline(k).filter(r => r.time && r.type === "selesai");
-    const last = tl.length ? tl[tl.length - 1].time : null;
-    return toTs(last || k.finishedAt || k.updatedAt || k.createdAt);
-  };
-  const median = arr => { if (!arr.length) return null; const a = arr.slice().sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
-  const fmtDur = ms => {
-    if (ms == null) return "-";
-    const hrs = ms / 3600000;
-    if (hrs < 1) return "<1 jam";
-    if (hrs < 48) return Math.round(hrs) + " jam";
-    return (Math.round(hrs / 24 * 10) / 10).toString().replace(".", ",") + " hari";
-  };
-  const respList = [], resList = [], resRows = [];
-  const resByCat = {};
-  inRange.forEach(k => {
-    const c = toTs(k.createdAt); if (c == null) return;
-    const r = respTs(k); if (r != null && r >= c) respList.push(r - c);
-    const f = finTs(k);
-    if (f != null && f >= c) { resList.push(f - c); resRows.push({ k, res: f - c, resp: (r != null && r >= c) ? r - c : null }); const cat = k.category === "Gangguan OSP" ? "FO Cut" : (k.category || "Lainnya"); (resByCat[cat] = resByCat[cat] || []).push(f - c); }
-  });
-  const medResp = median(respList), medRes = median(resList);
-  const catRes = Object.entries(resByCat).map(([c, a]) => [c, median(a), a.length]).sort((a, b) => b[1] - a[1]).slice(0, 4);
-  const DAY = 86400000, WEEK = 7 * DAY;
-  const weekStart = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
-  const wk0 = weekStart(now);
-  const weeks = Array.from({ length: 8 }, (_, i) => wk0 - (7 - i) * WEEK).map(w => {
-    const e = w + WEEK;
-    return {
-      w,
-      masuk: reports.filter(k => { const c = toTs(k.createdAt); return c != null && c >= w && c < e; }).length,
-      selesai: reports.filter(k => { const f = finTs(k); return f != null && f >= w && f < e; }).length,
-      backlog: reports.filter(k => { const c = toTs(k.createdAt); if (c == null || c >= e) return false; const f = finTs(k); return !(f != null && f < e); }).length
-    };
-  });
-  // ---- Grafik tren: dua tampilan sederhana (tab) supaya mudah dibaca ----
-  const TW = 560, TH = 244, TL = 30, TB = 54, TT = 22;
-  const tph = TH - TB - TT, tgw = (TW - TL - 10) / weeks.length;
-  const axisY = TT + tph;
-  const lblW = w => new Date(w).toLocaleDateString("id-ID", { day: "numeric", month: "short" });
-  const cxOf = i => TL + tgw * i + tgw / 2;
-  const niceMax = v => v <= 4 ? 4 : Math.ceil(v / 2) * 2;
-  const svgBase = (aria, kids) => h("svg", { viewBox: "0 0 " + TW + " " + TH, width: "100%", role: "img", "aria-label": aria, style: { maxWidth: "100%", height: "auto", display: "block" } }, kids);
-  const gridOf = (mx, y) => [0, 0.5, 1].map(f => h("g", { key: "gr" + f },
-    h("line", { x1: TL, x2: TW - 8, y1: y(mx * f), y2: y(mx * f), stroke: "currentColor", opacity: f === 0 ? 0.3 : 0.1, strokeWidth: 1, strokeDasharray: f === 0 ? "0" : "3 4" }),
-    h("text", { x: TL - 7, y: y(mx * f) + 3.5, textAnchor: "end", fontSize: 11, fill: "currentColor", opacity: 0.55 }, Math.round(mx * f))));
-  const hiliteNow = h("rect", { key: "now", x: TL + tgw * (weeks.length - 1) + 3, y: TT - 8, width: tgw - 6, height: tph + 16, rx: 12, fill: "currentColor", opacity: 0.06 });
-  const defsTrend = h("defs", { key: "defs" },
-    h("linearGradient", { id: "kjBarA", x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", stopColor: "#2a3f73" }), h("stop", { offset: "100%", stopColor: "#0f1b33" })),
-    h("linearGradient", { id: "kjBarB", x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", stopColor: "#fcd34d" }), h("stop", { offset: "100%", stopColor: "#f59e0b" })),
-    h("linearGradient", { id: "kjArea", x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", stopColor: "#3b82f6", stopOpacity: 0.3 }), h("stop", { offset: "100%", stopColor: "#3b82f6", stopOpacity: 0.02 })));
-  const flowChart = (() => {
-    const mx = niceMax(Math.max(1, ...weeks.map(x => Math.max(x.masuk, x.selesai))));
-    const y = v => TT + tph - v / mx * tph;
-    const bw = Math.min(24, tgw / 2.6);
-    return svgBase("Grafik laporan masuk dan selesai per minggu", [defsTrend, hiliteNow, gridOf(mx, y),
-      weeks.map((x, i) => {
-        const cx = cxOf(i), last = i === weeks.length - 1, net = x.masuk - x.selesai;
-        const nc = net > 0 ? "#ef4444" : net < 0 ? "#10b981" : "#94a3b8";
-        const nt = net > 0 ? "\u25b2" + net : net < 0 ? "\u25bc" + (-net) : "=";
-        return h("g", { key: x.w },
-          h("title", null, lblW(x.w) + " \u2013 " + lblW(x.w + 6 * DAY) + ": " + x.masuk + " masuk, " + x.selesai + " selesai, tumpukan " + (net > 0 ? "bertambah " + net : net < 0 ? "berkurang " + (-net) : "tetap")),
-          h("rect", { x: cx - bw - 1.5, y: y(x.masuk), width: bw, height: Math.max(0, axisY - y(x.masuk)), rx: 5, fill: "url(#kjBarA)" }),
-          h("rect", { x: cx + 1.5, y: y(x.selesai), width: bw, height: Math.max(0, axisY - y(x.selesai)), rx: 5, fill: "url(#kjBarB)" }),
-          x.masuk > 0 && h("text", { x: cx - bw / 2 - 1.5, y: y(x.masuk) - 6, textAnchor: "middle", fontSize: 12, fontWeight: 700, fill: "currentColor" }, x.masuk),
-          x.selesai > 0 && h("text", { x: cx + bw / 2 + 1.5, y: y(x.selesai) - 6, textAnchor: "middle", fontSize: 12, fontWeight: 700, fill: "currentColor" }, x.selesai),
-          h("text", { x: cx, y: axisY + 17, textAnchor: "middle", fontSize: 11, fontWeight: last ? 700 : 400, fill: "currentColor", opacity: last ? 1 : 0.65 }, last ? "Minggu ini" : lblW(x.w)),
-          h("rect", { x: cx - 19, y: axisY + 25, width: 38, height: 18, rx: 9, fill: nc, opacity: 0.16 }),
-          h("text", { x: cx, y: axisY + 38, textAnchor: "middle", fontSize: 11, fontWeight: 700, fill: nc }, nt));
-      })]);
-  })();
-  const backlogChart = (() => {
-    const mx = niceMax(Math.max(1, ...weeks.map(x => x.backlog)));
-    const y = v => TT + tph - v / mx * tph;
-    const pts = weeks.map((x, i) => [cxOf(i), y(x.backlog)]);
-    const line = pts.map(q => q.join(",")).join(" ");
-    const area = "M" + pts[0][0] + "," + axisY + " " + pts.map(q => "L" + q.join(",")).join(" ") + " L" + pts[pts.length - 1][0] + "," + axisY + " Z";
-    return svgBase("Grafik laporan yang belum selesai per minggu", [defsTrend, hiliteNow, gridOf(mx, y),
-      h("path", { key: "ar", d: area, fill: "url(#kjArea)" }),
-      h("polyline", { key: "ln", points: line, fill: "none", stroke: "#3b82f6", strokeWidth: 3, strokeLinejoin: "round", strokeLinecap: "round" }),
-      weeks.map((x, i) => {
-        const last = i === weeks.length - 1;
-        return h("g", { key: x.w },
-          h("title", null, "Akhir minggu " + lblW(x.w) + ": " + x.backlog + " laporan belum selesai"),
-          h("circle", { cx: pts[i][0], cy: pts[i][1], r: last ? 6 : 4, fill: "#fff", stroke: "#3b82f6", strokeWidth: last ? 3 : 2.5 }),
-          h("text", { x: pts[i][0], y: pts[i][1] - (last ? 13 : 11), textAnchor: "middle", fontSize: last ? 14 : 12, fontWeight: 700, fill: "currentColor" }, x.backlog),
-          h("text", { x: pts[i][0], y: axisY + 17, textAnchor: "middle", fontSize: 11, fontWeight: last ? 700 : 400, fill: "currentColor", opacity: last ? 1 : 0.65 }, last ? "Minggu ini" : lblW(x.w)));
-      })]);
-  })();
-  const trendChart = trendView === "flow" ? flowChart : backlogChart;
-  const legendDot = (c, t, line) => h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 500 } }, h("i", { style: { width: line ? 16 : 10, height: line ? 3 : 10, borderRadius: line ? 2 : 3, background: c } }), t);
-  const totMasuk = weeks.reduce((a, x) => a + x.masuk, 0), totSel = weeks.reduce((a, x) => a + x.selesai, 0);
-  const rasioSel = totMasuk ? Math.round(totSel / totMasuk * 100) : 0;
-  const tw = weeks[weeks.length - 1], lw = weeks[weeks.length - 2];
-  const bDelta = tw.backlog - lw.backlog;
-  const insight = "Minggu ini " + tw.masuk + " laporan masuk dan " + tw.selesai + " selesai. " + (bDelta > 0 ? "Tumpukan naik " + bDelta + " dibanding minggu lalu" : bDelta < 0 ? "Tumpukan turun " + (-bDelta) + " dibanding minggu lalu" : "Tumpukan sama seperti minggu lalu") + ", sekarang " + tw.backlog + " laporan belum selesai.";
-  const chip = (label, val, sub, color) => h("div", { style: { flex: "1 1 110px", minWidth: 0, padding: "10px 12px", borderRadius: 14, background: "var(--slate-mist)", borderLeft: "4px solid " + color } },
-    h("div", { style: { fontSize: 11.5, opacity: 0.65 } }, label),
-    h("div", { style: { fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em", margin: "2px 0" } }, val),
-    sub ? h("div", { style: { fontSize: 11, opacity: 0.6 } }, sub) : null);
-  const speed = (ms, good, warn) => ms == null ? null : ms <= good ? { t: "Cepat", c: "#10b981" } : ms <= warn ? { t: "Sedang", c: "#f59e0b" } : { t: "Lambat", c: "#ef4444" };
-  const tile = (label, val, sub, sp) => h("div", { style: { flex: "1 1 140px", minWidth: 0, padding: "14px 16px", borderRadius: 18, background: "var(--slate-mist)", borderLeft: "4px solid " + (sp ? sp.c : "#94a3b8") } },
-    h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
-      h("span", { style: { fontSize: 12, opacity: 0.7 } }, label),
-      sp ? h("span", { style: { fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sp.c, background: sp.c + "22" } }, sp.t) : null),
-    h("div", { style: { fontSize: 28, fontWeight: 700, margin: "8px 0 2px", letterSpacing: "-0.03em" } }, val),
-    h("div", { style: { fontSize: 11.5, opacity: 0.6 } }, sub));
-  const maxCatRes = catRes.length ? Math.max(...catRes.map(x => x[1])) : 1;
-  const handlingRows = resRows.slice().sort((a, b) => handlingSort === "slow" ? b.res - a.res : a.res - b.res).slice(0, 5);
-  const handlingList = h("div", { style: { marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--line)" } },
-    h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 } },
-      h("div", { style: { fontSize: 12.5, fontWeight: 700 } }, "Rincian laporan"),
-      h("div", { className: "kj-seg" }, [["slow", "Terlama"], ["fast", "Tercepat"]].map(([v, t]) => h("button", { key: v, className: handlingSort === v ? "on" : "", onClick: () => setHandlingSort(v) }, t)))),
-    handlingRows.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan selesai pada periode ini.") :
-      handlingRows.map(({ k, res, resp }) => {
-        const sp = speed(res, 2 * DAY, 7 * DAY) || { c: "#94a3b8" };
-        const rn = kejadianRouteNamesText(k);
-        return h("div", { key: k.id, className: "kj-row", style: { borderLeft: "4px solid " + sp.c } },
-          h("div", { style: { flex: 1, minWidth: 0 } },
-            h("div", { className: "t" }, k.ticketId || "Tanpa nomor", rn ? " \u00b7 " + rn : ""),
-            h("div", { className: "s" }, "Pelapor: " + (k.userName || "-") + (k.title ? " \u00b7 " + k.title : "")),
-            h("div", null,
-              k.category ? h("span", { className: "kj-tag n" }, k.category) : null,
-              h("span", { className: "kj-tag n" }, "Respon " + fmtDur(resp)),
-              h("span", { className: "kj-tag", style: { color: sp.c, background: sp.c + "22", fontWeight: 700 } }, "Selesai " + fmtDur(res)))),
-          h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau"));
-      }));
-  const analyticsGrid = h("div", { className: "kj-grid" },
-    h("div", { className: "kj-card" },
-      h("div", { className: "kj-head", style: { marginBottom: 10 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Tren laporan per minggu"), h("p", null, "8 minggu terakhir")),
-        h("div", { className: "kj-seg" }, [["flow", "Masuk & selesai"], ["backlog", "Tumpukan"]].map(([v, t]) => h("button", { key: v, className: trendView === v ? "on" : "", onClick: () => setTrendView(v) }, t)))),
-      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 } },
-        chip("Masuk", totMasuk, "8 minggu", "#0f1b33"),
-        chip("Selesai", totSel, rasioSel + "% dari yang masuk", "#f59e0b"),
-        chip("Belum selesai sekarang", tw.backlog, bDelta > 0 ? "\u25b2 " + bDelta + " dari minggu lalu" : bDelta < 0 ? "\u25bc " + (-bDelta) + " dari minggu lalu" : "tetap dari minggu lalu", "#3b82f6")),
-      h("p", { style: { fontSize: 12.5, margin: "0 0 8px", opacity: 0.8 } }, insight),
-      trendView === "flow"
-        ? h("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 4, alignItems: "center" } }, legendDot("#0f1b33", "Masuk"), legendDot("#f59e0b", "Selesai"),
-            h("span", { style: { fontSize: 11.5, opacity: 0.7 } }, "Di bawah tanggal: ", h("b", { style: { color: "#ef4444" } }, "\u25b2 tumpukan bertambah"), " \u00b7 ", h("b", { style: { color: "#10b981" } }, "\u25bc berkurang")))
-        : h("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 4 } }, legendDot("#3b82f6", "Laporan belum selesai di akhir tiap minggu", true), h("span", { style: { fontSize: 11.5, opacity: 0.7 } }, "Makin rendah makin baik")),
-      trendChart),
-    h("div", { className: "kj-card" },
-      h("div", { className: "kj-head", style: { marginBottom: 12 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Waktu penanganan"), h("p", null, "Median \u00b7 sesuai periode yang dipilih"))),
-      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 } },
-        tile("Respon pertama", fmtDur(medResp), respList.length + " laporan diproses", speed(medResp, 4 * 3600000, 24 * 3600000)),
-        tile("Sampai selesai", fmtDur(medRes), resList.length + " laporan selesai", speed(medRes, 2 * DAY, 7 * DAY))),
-      catRes.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan selesai pada periode ini.") :
-        h("div", null, h("div", { style: { fontSize: 12.5, fontWeight: 700, marginBottom: 8 } }, "Lama penyelesaian per kategori"),
-          catRes.map(([c, m, n], i) => h("div", { key: c, style: { marginBottom: 10 } },
-            h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, marginBottom: 4 } }, h("span", null, c), h("b", null, fmtDur(m), h("span", { style: { fontWeight: 400, opacity: 0.6 } }, " \u00b7 " + n + " laporan"))),
-            h("div", { style: { height: 8, borderRadius: 999, background: "var(--slate-mist)", overflow: "hidden" } },
-              h("i", { style: { display: "block", height: "100%", width: Math.max(6, Math.round(m / maxCatRes * 100)) + "%", borderRadius: 999, background: catColor(c) } }))))),
-      handlingList));
-  // Laporan belum selesai yang sudah lama tanpa update (semua periode)
-  const IDLE_MIN = 3;
-  const stuckAll = reports.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).map(k => {
-    const times = [toTs(k.createdAt)].concat(kejadianTimeline(k).map(r => toTs(r.time))).filter(t => t != null);
-    const last = times.length ? Math.max(...times) : null;
-    const c = toTs(k.createdAt);
-    return { k, idle: last == null ? 0 : Math.floor((now - last) / DAY), age: c == null ? 0 : Math.floor((now - c) / DAY) };
-  }).filter(x => x.idle >= IDLE_MIN).sort((a, b) => b.idle - a.idle);
-  const stuck = stuckAll.slice(0, 5);
-  const macetCard = h("div", { className: "kj-card" },
-    h("div", { className: "kj-head", style: { marginBottom: 12 } },
-      h("div", null, h("h2", { style: { fontSize: 16, display: "flex", alignItems: "center", gap: 8 } }, "Perlu perhatian", stuckAll.length > 0 ? h("span", { style: { fontSize: 11.5, fontWeight: 700, padding: "2px 9px", borderRadius: 999, color: "#b42318", background: "#ef444422" } }, stuckAll.length + " macet") : null), h("p", null, "Belum selesai dan lama tanpa update (" + IDLE_MIN + " hari atau lebih)")),
-      h("button", { className: "kj-btn", onClick: () => onNavigate && onNavigate("kejadian") }, "Semua laporan")),
-    stuck.length === 0 ? h("div", { style: { textAlign: "center", padding: "18px 8px" } },
-      h("div", { style: { fontSize: 26, color: "#10b981", lineHeight: 1 } }, "\u2713"),
-      h("p", { className: "kj-empty", style: { marginTop: 6 } }, "Tidak ada laporan yang macet. Semua laporan aktif ada update dalam " + IDLE_MIN + " hari terakhir.")) :
-      stuck.map(({ k, idle, age }) => {
-        const sev = idle >= 7 ? "#ef4444" : "#f59e0b";
-        return h("div", { key: k.id, className: "kj-row", style: { borderLeft: "4px solid " + sev } },
-          h("div", { className: "kj-av" }, initials(k.userName)),
-          h("div", { style: { flex: 1, minWidth: 0 } },
-            h("div", { className: "t" }, k.ticketId || k.userName, kejadianRouteNamesText(k) ? " \u00b7 " + kejadianRouteNamesText(k) : ""),
-            h("div", { className: "s" }, k.title || k.note),
-            h("div", null,
-              h("span", { className: "kj-tag", style: { color: sev, background: sev + "22", fontWeight: 700 } }, k.status === KEJADIAN_STATUS.BARU ? "Belum diproses " + idle + " hari" : idle + " hari tanpa update"),
-              h("span", { className: "kj-tag n" }, "Umur " + age + " hari"),
-              k.category ? h("span", { className: "kj-tag n" }, k.category) : null),
-            h("div", { style: { height: 4, borderRadius: 999, background: "var(--slate-mist)", marginTop: 8, overflow: "hidden" } }, h("i", { style: { display: "block", height: "100%", width: Math.min(100, Math.round(idle / 14 * 100)) + "%", background: sev, borderRadius: 999 } }))),
-          h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau"));
-      }));
   const Kpi = (label, n, d, hl) => h("div", { className: "kj-kpi kj-go" + (hl ? " hl" : ""), ...goProps }, h("div", { className: "l" }, label), h("div", { className: "v" }, h("span", { className: "n" }, n), d ? h("span", { className: "d" }, d) : null));
   const Stage = (pill, cls, n, bar, hl) => h("div", { className: "kj-stage kj-go", ...goProps }, h("div", null, h("span", { className: "kj-pill " + cls }, pill), h("span", { className: "pc" }, pct(n) + "%")), h("div", { className: "kj-bar" + (hl ? " lm" : "") }, h("i", { style: { height: Math.max(total ? pct(n) : 0, n ? 12 : 4) + "%" } })), h("div", { className: "big" }, n, h("small", null, "laporan")));
   if (total === 0) {
@@ -16175,8 +15983,8 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
           h("div", { style: { flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 12 } },
             h("div", { style: { display: "flex", justifyContent: "center" } }, catDonut),
             h("div", null, cats.map(([c, n], i) => h("div", { key: c, className: "kj-cat" },
-              h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: catColor(c) } }), c),
-              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock)))), analyticsGrid, macetCard);
+              h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: CAT_COLORS[i % CAT_COLORS.length] } }), c),
+              h("b", null, n + " \u00b7 " + pct(n) + "%")))), ospBlock)))));
 }
 function AdminDashboard({
   onNavigate
