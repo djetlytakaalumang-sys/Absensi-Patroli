@@ -15973,66 +15973,107 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
     };
   });
   const trendChart = (() => {
-    const W = 560, H = 210, L = 30, B = 30, T = 14, ph = H - B - T, pw = W - L - 8;
-    const mx = Math.max(1, ...weeks.map(x => Math.max(x.masuk, x.selesai, x.backlog)));
-    const gw = pw / weeks.length, bw = Math.min(22, gw / 3);
+    const W = 560, H = 232, L = 30, B = 32, T = 18, ph = H - B - T, pw = W - L - 10;
+    const rawMax = Math.max(1, ...weeks.map(x => Math.max(x.masuk, x.selesai, x.backlog)));
+    const mx = rawMax <= 4 ? 4 : Math.ceil(rawMax / 2) * 2;
+    const gw = pw / weeks.length, bw = Math.min(20, gw / 3.2);
     const y = v => T + ph - v / mx * ph;
+    const cxOf = i => L + gw * i + gw / 2;
     const lbl = w => new Date(w).toLocaleDateString("id-ID", { day: "numeric", month: "short" });
-    const line = weeks.map((x, i) => (L + gw * i + gw / 2) + "," + y(x.backlog)).join(" ");
-    return h("svg", { viewBox: "0 0 " + W + " " + H, width: "100%", role: "img", "aria-label": "Grafik laporan masuk, selesai, dan tumpukan per minggu", style: { maxWidth: "100%", height: "auto" } },
-      [0, 0.5, 1].map(f => h("line", { key: "g" + f, x1: L, x2: W - 8, y1: y(mx * f), y2: y(mx * f), stroke: "var(--slate-mist)", strokeWidth: 1 })),
-      [0, 0.5, 1].map(f => h("text", { key: "t" + f, x: L - 6, y: y(mx * f) + 3, textAnchor: "end", fontSize: 10, fill: "currentColor", opacity: 0.55 }, Math.round(mx * f))),
+    const pts = weeks.map((x, i) => [cxOf(i), y(x.backlog)]);
+    const line = pts.map(q => q.join(",")).join(" ");
+    const area = "M" + pts[0][0] + "," + (T + ph) + " " + pts.map(q => "L" + q.join(",")).join(" ") + " L" + pts[pts.length - 1][0] + "," + (T + ph) + " Z";
+    return h("svg", { viewBox: "0 0 " + W + " " + H, width: "100%", role: "img", "aria-label": "Grafik laporan masuk, selesai, dan tumpukan per minggu", style: { maxWidth: "100%", height: "auto", display: "block" } },
+      h("defs", null,
+        h("linearGradient", { id: "kjBarA", x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", stopColor: "#2a3f73" }), h("stop", { offset: "100%", stopColor: "#0f1b33" })),
+        h("linearGradient", { id: "kjBarB", x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", stopColor: "#fcd34d" }), h("stop", { offset: "100%", stopColor: "#f59e0b" })),
+        h("linearGradient", { id: "kjArea", x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", stopColor: "#3b82f6", stopOpacity: 0.28 }), h("stop", { offset: "100%", stopColor: "#3b82f6", stopOpacity: 0 }))),
+      h("rect", { x: L + gw * (weeks.length - 1) + 3, y: T - 6, width: gw - 6, height: ph + 12, rx: 12, fill: "currentColor", opacity: 0.06 }),
+      [0, 0.5, 1].map(f => h("line", { key: "g" + f, x1: L, x2: W - 8, y1: y(mx * f), y2: y(mx * f), stroke: "currentColor", opacity: f === 0 ? 0.25 : 0.1, strokeWidth: 1, strokeDasharray: f === 0 ? "0" : "3 4" })),
+      [0, 0.5, 1].map(f => h("text", { key: "t" + f, x: L - 7, y: y(mx * f) + 3, textAnchor: "end", fontSize: 10, fill: "currentColor", opacity: 0.55 }, Math.round(mx * f))),
+      h("path", { d: area, fill: "url(#kjArea)" }),
       weeks.map((x, i) => {
-        const cx = L + gw * i + gw / 2;
+        const cx = cxOf(i), last = i === weeks.length - 1;
         return h("g", { key: x.w },
-          h("rect", { x: cx - bw - 1, y: y(x.masuk), width: bw, height: Math.max(0, T + ph - y(x.masuk)), rx: 3, fill: "#0f1b33" }),
-          h("rect", { x: cx + 1, y: y(x.selesai), width: bw, height: Math.max(0, T + ph - y(x.selesai)), rx: 3, fill: "#f59e0b" }),
-          x.masuk > 0 && h("text", { x: cx - bw / 2 - 1, y: y(x.masuk) - 4, textAnchor: "middle", fontSize: 10, fontWeight: 600, fill: "currentColor" }, x.masuk),
-          x.selesai > 0 && h("text", { x: cx + bw / 2 + 1, y: y(x.selesai) - 4, textAnchor: "middle", fontSize: 10, fontWeight: 600, fill: "currentColor" }, x.selesai),
-          h("text", { x: cx, y: H - 10, textAnchor: "middle", fontSize: 10, fill: "currentColor", opacity: 0.6 }, lbl(x.w)));
+          h("title", null, lbl(x.w) + " \u2013 " + lbl(x.w + 6 * DAY) + ": " + x.masuk + " masuk, " + x.selesai + " selesai, " + x.backlog + " belum selesai"),
+          h("rect", { x: cx - bw - 1.5, y: y(x.masuk), width: bw, height: Math.max(0, T + ph - y(x.masuk)), rx: 5, fill: "url(#kjBarA)" }),
+          h("rect", { x: cx + 1.5, y: y(x.selesai), width: bw, height: Math.max(0, T + ph - y(x.selesai)), rx: 5, fill: "url(#kjBarB)" }),
+          x.masuk > 0 && h("text", { x: cx - bw / 2 - 1.5, y: y(x.masuk) - 5, textAnchor: "middle", fontSize: 10, fontWeight: 700, fill: "currentColor" }, x.masuk),
+          x.selesai > 0 && h("text", { x: cx + bw / 2 + 1.5, y: y(x.selesai) - 5, textAnchor: "middle", fontSize: 10, fontWeight: 700, fill: "currentColor" }, x.selesai),
+          h("text", { x: cx, y: H - 12, textAnchor: "middle", fontSize: 10, fontWeight: last ? 700 : 400, fill: "currentColor", opacity: last ? 1 : 0.6 }, last ? "Minggu ini" : lbl(x.w)));
       }),
-      h("polyline", { points: line, fill: "none", stroke: "#3b82f6", strokeWidth: 2, strokeDasharray: "5 4" }),
-      weeks.map((x, i) => h("circle", { key: "b" + x.w, cx: L + gw * i + gw / 2, cy: y(x.backlog), r: 3, fill: "#3b82f6" })));
+      h("polyline", { points: line, fill: "none", stroke: "#3b82f6", strokeWidth: 2.5, strokeLinejoin: "round", strokeLinecap: "round" }),
+      pts.map((q, i) => h("circle", { key: "b" + i, cx: q[0], cy: q[1], r: i === pts.length - 1 ? 4.5 : 3, fill: "#fff", stroke: "#3b82f6", strokeWidth: 2 })));
   })();
-  const legendDot = (c, t, dashed) => h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 } }, h("i", { style: { width: dashed ? 14 : 10, height: dashed ? 0 : 10, borderRadius: 3, background: dashed ? "transparent" : c, borderTop: dashed ? "2px dashed " + c : "none" } }), t);
-  const metric = (label, val, sub) => h("div", { style: { flex: "1 1 120px", minWidth: 0, padding: "12px 14px", borderRadius: 16, background: "var(--slate-mist)" } },
-    h("div", { style: { fontSize: 12, opacity: 0.7 } }, label),
-    h("div", { style: { fontSize: 24, fontWeight: 700, margin: "6px 0 2px", letterSpacing: "-0.02em" } }, val),
+  const legendDot = (c, t, line) => h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 500 } }, h("i", { style: { width: line ? 16 : 10, height: line ? 3 : 10, borderRadius: line ? 2 : 3, background: c } }), t);
+  const totMasuk = weeks.reduce((a, x) => a + x.masuk, 0), totSel = weeks.reduce((a, x) => a + x.selesai, 0);
+  const rasioSel = totMasuk ? Math.round(totSel / totMasuk * 100) : 0;
+  const tw = weeks[weeks.length - 1], lw = weeks[weeks.length - 2];
+  const bDelta = tw.backlog - lw.backlog;
+  const insight = "Minggu ini " + tw.masuk + " laporan masuk dan " + tw.selesai + " selesai. " + (bDelta > 0 ? "Tumpukan naik " + bDelta + " dibanding minggu lalu" : bDelta < 0 ? "Tumpukan turun " + (-bDelta) + " dibanding minggu lalu" : "Tumpukan sama seperti minggu lalu") + ", sekarang " + tw.backlog + " laporan belum selesai.";
+  const chip = (label, val, sub, color) => h("div", { style: { flex: "1 1 110px", minWidth: 0, padding: "10px 12px", borderRadius: 14, background: "var(--slate-mist)", borderLeft: "4px solid " + color } },
+    h("div", { style: { fontSize: 11.5, opacity: 0.65 } }, label),
+    h("div", { style: { fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em", margin: "2px 0" } }, val),
+    sub ? h("div", { style: { fontSize: 11, opacity: 0.6 } }, sub) : null);
+  const speed = (ms, good, warn) => ms == null ? null : ms <= good ? { t: "Cepat", c: "#10b981" } : ms <= warn ? { t: "Sedang", c: "#f59e0b" } : { t: "Lambat", c: "#ef4444" };
+  const tile = (label, val, sub, sp) => h("div", { style: { flex: "1 1 140px", minWidth: 0, padding: "14px 16px", borderRadius: 18, background: "var(--slate-mist)", borderLeft: "4px solid " + (sp ? sp.c : "#94a3b8") } },
+    h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
+      h("span", { style: { fontSize: 12, opacity: 0.7 } }, label),
+      sp ? h("span", { style: { fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sp.c, background: sp.c + "22" } }, sp.t) : null),
+    h("div", { style: { fontSize: 28, fontWeight: 700, margin: "8px 0 2px", letterSpacing: "-0.03em" } }, val),
     h("div", { style: { fontSize: 11.5, opacity: 0.6 } }, sub));
+  const maxCatRes = catRes.length ? Math.max(...catRes.map(x => x[1])) : 1;
   const analyticsGrid = h("div", { className: "kj-grid" },
     h("div", { className: "kj-card" },
-      h("div", { className: "kj-head", style: { marginBottom: 8 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Tren laporan per minggu"), h("p", null, "8 minggu terakhir · laporan masuk, selesai, dan yang masih menumpuk"))),
-      h("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 6 } }, legendDot("#0f1b33", "Masuk"), legendDot("#f59e0b", "Selesai"), legendDot("#3b82f6", "Belum selesai (akhir minggu)", true)),
+      h("div", { className: "kj-head", style: { marginBottom: 10 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Tren laporan per minggu"), h("p", null, "8 minggu terakhir"))),
+      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 } },
+        chip("Masuk", totMasuk, "8 minggu", "#0f1b33"),
+        chip("Selesai", totSel, rasioSel + "% dari yang masuk", "#f59e0b"),
+        chip("Belum selesai", tw.backlog, bDelta > 0 ? "\u25b2 " + bDelta + " dari minggu lalu" : bDelta < 0 ? "\u25bc " + (-bDelta) + " dari minggu lalu" : "tetap dari minggu lalu", "#3b82f6")),
+      h("p", { style: { fontSize: 12.5, margin: "0 0 8px", opacity: 0.8 } }, insight),
+      h("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 4 } }, legendDot("#0f1b33", "Masuk"), legendDot("#f59e0b", "Selesai"), legendDot("#3b82f6", "Belum selesai di akhir minggu", true)),
       trendChart),
     h("div", { className: "kj-card" },
-      h("div", { className: "kj-head", style: { marginBottom: 10 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Waktu penanganan"), h("p", null, "Median · sesuai periode yang dipilih"))),
-      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 } },
-        metric("Respon pertama", fmtDur(medResp), respList.length + " laporan diproses"),
-        metric("Sampai selesai", fmtDur(medRes), resList.length + " laporan selesai")),
+      h("div", { className: "kj-head", style: { marginBottom: 12 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Waktu penanganan"), h("p", null, "Median \u00b7 sesuai periode yang dipilih"))),
+      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 } },
+        tile("Respon pertama", fmtDur(medResp), respList.length + " laporan diproses", speed(medResp, 4 * 3600000, 24 * 3600000)),
+        tile("Sampai selesai", fmtDur(medRes), resList.length + " laporan selesai", speed(medRes, 2 * DAY, 7 * DAY))),
       catRes.length === 0 ? h("p", { className: "kj-empty" }, "Belum ada laporan selesai pada periode ini.") :
-        h("div", null, h("div", { style: { fontSize: 12.5, fontWeight: 700, marginBottom: 4 } }, "Lama penyelesaian per kategori"),
-          catRes.map(([c, m, n]) => h("div", { key: c, className: "kj-cat" }, h("span", null, c), h("b", null, fmtDur(m) + " \u00b7 " + n + " laporan"))))));
+        h("div", null, h("div", { style: { fontSize: 12.5, fontWeight: 700, marginBottom: 8 } }, "Lama penyelesaian per kategori"),
+          catRes.map(([c, m, n], i) => h("div", { key: c, style: { marginBottom: 10 } },
+            h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, marginBottom: 4 } }, h("span", null, c), h("b", null, fmtDur(m), h("span", { style: { fontWeight: 400, opacity: 0.6 } }, " \u00b7 " + n + " laporan"))),
+            h("div", { style: { height: 8, borderRadius: 999, background: "var(--slate-mist)", overflow: "hidden" } },
+              h("i", { style: { display: "block", height: "100%", width: Math.max(6, Math.round(m / maxCatRes * 100)) + "%", borderRadius: 999, background: CAT_COLORS[i % CAT_COLORS.length] } })))))));
   // Laporan belum selesai yang sudah lama tanpa update (semua periode)
   const IDLE_MIN = 3;
-  const stuck = reports.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).map(k => {
+  const stuckAll = reports.filter(k => k.status !== KEJADIAN_STATUS.SELESAI).map(k => {
     const times = [toTs(k.createdAt)].concat(kejadianTimeline(k).map(r => toTs(r.time))).filter(t => t != null);
     const last = times.length ? Math.max(...times) : null;
     const c = toTs(k.createdAt);
     return { k, idle: last == null ? 0 : Math.floor((now - last) / DAY), age: c == null ? 0 : Math.floor((now - c) / DAY) };
-  }).filter(x => x.idle >= IDLE_MIN).sort((a, b) => b.idle - a.idle).slice(0, 5);
+  }).filter(x => x.idle >= IDLE_MIN).sort((a, b) => b.idle - a.idle);
+  const stuck = stuckAll.slice(0, 5);
   const macetCard = h("div", { className: "kj-card" },
-    h("div", { className: "kj-head", style: { marginBottom: 12 } }, h("div", null, h("h2", { style: { fontSize: 16 } }, "Perlu perhatian"), h("p", null, "Belum selesai dan lama tanpa update (" + IDLE_MIN + " hari atau lebih)")), h("button", { className: "kj-btn", onClick: () => onNavigate && onNavigate("kejadian") }, "Semua laporan")),
-    stuck.length === 0 ? h("p", { className: "kj-empty" }, "Tidak ada laporan yang macet. Semua laporan aktif ada update dalam " + IDLE_MIN + " hari terakhir.") :
-      stuck.map(({ k, idle, age }) => h("div", { key: k.id, className: "kj-row" },
-        h("div", { className: "kj-av" }, initials(k.userName)),
-        h("div", { style: { flex: 1, minWidth: 0 } },
-          h("div", { className: "t" }, k.ticketId || k.userName, kejadianRouteNamesText(k) ? " \u00b7 " + kejadianRouteNamesText(k) : ""),
-          h("div", { className: "s" }, k.title || k.note),
-          h("div", null,
-            h("span", { className: "kj-tag " + (idle >= 7 ? "r" : "n") }, k.status === KEJADIAN_STATUS.BARU ? "Belum diproses " + idle + " hari" : idle + " hari tanpa update"),
-            h("span", { className: "kj-tag n" }, "Umur " + age + " hari"),
-            k.category ? h("span", { className: "kj-tag n" }, k.category) : null)),
-        h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau"))));
+    h("div", { className: "kj-head", style: { marginBottom: 12 } },
+      h("div", null, h("h2", { style: { fontSize: 16, display: "flex", alignItems: "center", gap: 8 } }, "Perlu perhatian", stuckAll.length > 0 ? h("span", { style: { fontSize: 11.5, fontWeight: 700, padding: "2px 9px", borderRadius: 999, color: "#b42318", background: "#ef444422" } }, stuckAll.length + " macet") : null), h("p", null, "Belum selesai dan lama tanpa update (" + IDLE_MIN + " hari atau lebih)")),
+      h("button", { className: "kj-btn", onClick: () => onNavigate && onNavigate("kejadian") }, "Semua laporan")),
+    stuck.length === 0 ? h("div", { style: { textAlign: "center", padding: "18px 8px" } },
+      h("div", { style: { fontSize: 26, color: "#10b981", lineHeight: 1 } }, "\u2713"),
+      h("p", { className: "kj-empty", style: { marginTop: 6 } }, "Tidak ada laporan yang macet. Semua laporan aktif ada update dalam " + IDLE_MIN + " hari terakhir.")) :
+      stuck.map(({ k, idle, age }) => {
+        const sev = idle >= 7 ? "#ef4444" : "#f59e0b";
+        return h("div", { key: k.id, className: "kj-row", style: { borderLeft: "4px solid " + sev } },
+          h("div", { className: "kj-av" }, initials(k.userName)),
+          h("div", { style: { flex: 1, minWidth: 0 } },
+            h("div", { className: "t" }, k.ticketId || k.userName, kejadianRouteNamesText(k) ? " \u00b7 " + kejadianRouteNamesText(k) : ""),
+            h("div", { className: "s" }, k.title || k.note),
+            h("div", null,
+              h("span", { className: "kj-tag", style: { color: sev, background: sev + "22", fontWeight: 700 } }, k.status === KEJADIAN_STATUS.BARU ? "Belum diproses " + idle + " hari" : idle + " hari tanpa update"),
+              h("span", { className: "kj-tag n" }, "Umur " + age + " hari"),
+              k.category ? h("span", { className: "kj-tag n" }, k.category) : null),
+            h("div", { style: { height: 4, borderRadius: 999, background: "var(--slate-mist)", marginTop: 8, overflow: "hidden" } }, h("i", { style: { display: "block", height: "100%", width: Math.min(100, Math.round(idle / 14 * 100)) + "%", background: sev, borderRadius: 999 } }))),
+          h("button", { className: "kj-btn", onClick: () => onOpen && onOpen(k.id) }, "Tinjau"));
+      }));
   const Kpi = (label, n, d, hl) => h("div", { className: "kj-kpi kj-go" + (hl ? " hl" : ""), ...goProps }, h("div", { className: "l" }, label), h("div", { className: "v" }, h("span", { className: "n" }, n), d ? h("span", { className: "d" }, d) : null));
   const Stage = (pill, cls, n, bar, hl) => h("div", { className: "kj-stage kj-go", ...goProps }, h("div", null, h("span", { className: "kj-pill " + cls }, pill), h("span", { className: "pc" }, pct(n) + "%")), h("div", { className: "kj-bar" + (hl ? " lm" : "") }, h("i", { style: { height: Math.max(total ? pct(n) : 0, n ? 12 : 4) + "%" } })), h("div", { className: "big" }, n, h("small", null, "laporan")));
   if (total === 0) {
