@@ -14219,12 +14219,15 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     others.forEach(k => ket.push({ t: "Kejadian (" + (k.category || "-") + "): " + (k.title || String(k.note || "").split("\n")[0].slice(0, 60)) + " — " + statusLbl(k) }));
     const grouped = {};
     d.leaves.forEach(l => { grouped[l.name] = l; });
-    Object.values(grouped).forEach(l => ket.push({ t: "Izin/Cuti: " + l.name + (l.from !== l.to ? " (" + teamReportDdMm(l.from) + " s/d " + teamReportDdMm(l.to) + ")" : "") }));
+    // Izin/Cuti tidak lagi ditulis di Keterangan: ada di kolom PETUGAS (dengan tanda "Izin/Cuti")
     // siapa yang masuk & tidak masuk (yang tidak masuk karena alpa / izin tanpa pengajuan / belum absen ikut dicatat di keterangan)
     const att = teamReportAttendance(d.date, areaId);
     if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
-    const alpa = att.tidak.filter(x => x.tag === "Alpa"); // yang Alpa ditulis di kolom PETUGAS (merah), bukan di Keterangan
-    att.tidak.filter(x => !grouped[x.name] && x.tag !== "Alpa").forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
+    // yang Alpa dan Izin/Cuti ditulis di kolom PETUGAS, bukan di Keterangan
+    const alpa = att.tidak.filter(x => x.tag === "Alpa");
+    const hadirNames = new Set(att.hadir.map(x => x.name));
+    const izin = [...new Set([...Object.keys(grouped), ...att.tidak.filter(x => x.tag === "Izin/Cuti").map(x => x.name)])].filter(n => !hadirNames.has(n)).sort((a, b) => a.localeCompare(b));
+    att.tidak.filter(x => x.tag !== "Alpa" && x.tag !== "Izin/Cuti").forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
     if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
     const man = manualFor(d.date);
     const manSeg = k => (man && man.segs && man.segs[k]) || null;
@@ -14238,7 +14241,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     const ketChars = Math.max(10, Math.floor(COLS[cK - 1].w * 2.3));
     const estLines = ket.reduce((a, x) => a + Math.max(1, Math.ceil(x.t.length / ketChars)), 0);
     const maxThirdN = Math.max(0, ...TEAM_REPORT_SEGMENTS.map(sg => (teamReportThirdItems(thirdByKey[sg.key], manSeg(sg.key), foByKey[sg.key]) || []).length));
-    const BLOCK = Math.max(6 + maxThirdN, att.hadir.length + alpa.length, Math.ceil(estLines * (REPORT_FONT_SIZE + 1.3) / ROW_PT));
+    const BLOCK = Math.max(6 + maxThirdN, att.hadir.length + izin.length + alpa.length, Math.ceil(estLines * (REPORT_FONT_SIZE + 1.3) / ROW_PT));
     for (let k = 0; k < BLOCK; k++) ws.getRow(r0 + k).height = ROW_PT;
     const merge = (col, text) => {
       ws.mergeCells(r0, col, r0 + BLOCK - 1, col);
@@ -14293,9 +14296,15 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
       c.font = FONT;
       c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     });
-    // yang Alpa: ditulis di bawah petugas yang masuk, merah + tebal
-    alpa.forEach((x, i) => {
+    // yang Izin/Cuti (miring) dan Alpa (merah + tebal): ditulis di bawah petugas yang masuk
+    izin.forEach((n, i) => {
       const c = ws.getCell(r0 + att.hadir.length + i, cL);
+      c.value = n + " (Izin/Cuti)";
+      c.font = { ...FONT, italic: true };
+      c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    });
+    alpa.forEach((x, i) => {
+      const c = ws.getCell(r0 + att.hadir.length + izin.length + i, cL);
       c.value = x.name + " (Alpa)";
       c.font = { ...FONT, bold: true, color: RED };
       c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
@@ -14427,7 +14436,7 @@ function teamReportDayEntry(d, areaId, manualFor, cfg) {
   others.forEach(k => ket.push({ t: "Kejadian (" + (k.category || "-") + "): " + firstLine(k) + " - " + statusLbl(k) }));
   const grouped = {};
   d.leaves.forEach(l => { grouped[l.name] = l; });
-  Object.values(grouped).forEach(l => ket.push({ t: "Izin/Cuti: " + l.name + (l.from !== l.to ? " (" + teamReportDdMm(l.from) + " s/d " + teamReportDdMm(l.to) + ")" : "") }));
+  // Izin/Cuti tidak lagi ditulis di Keterangan: ada di kolom PETUGAS (dengan tanda "Izin/Cuti")
   if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
   TEAM_REPORT_SEGMENTS.forEach(seg => {
     (thirdByKey[seg.key] || []).forEach(k => ket.push({ t: "Pihak ke-3 (" + seg.short + "): " + firstLine(k) + (k._hariKe > 1 ? " (hari ke-" + k._hariKe + ")" : ""), bold: true }));
@@ -14436,8 +14445,12 @@ function teamReportDayEntry(d, areaId, manualFor, cfg) {
   });
   const att = teamReportAttendance(d.date, areaId);
   if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
-  att.tidak.filter(x => !grouped[x.name] && x.tag !== "Alpa").forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
-  const pet = att.hadir.map(x => ({ t: x.name })).concat(att.tidak.filter(x => x.tag === "Alpa").map(x => ({ t: x.name + " (Alpa)", red: true, bold: true })));
+  att.tidak.filter(x => x.tag !== "Alpa" && x.tag !== "Izin/Cuti").forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
+  const hadirNames = new Set(att.hadir.map(x => x.name));
+  const izinNames = [...new Set([...Object.keys(grouped), ...att.tidak.filter(x => x.tag === "Izin/Cuti").map(x => x.name)])].filter(n => !hadirNames.has(n)).sort((a, b) => a.localeCompare(b));
+  const pet = att.hadir.map(x => ({ t: x.name }))
+    .concat(izinNames.map(n => ({ t: n + " (Izin/Cuti)", italic: true })))
+    .concat(att.tidak.filter(x => x.tag === "Alpa").map(x => ({ t: x.name + " (Alpa)", red: true, bold: true })));
   const start = TEAM_REPORT_PATROL_START, end = TEAM_REPORT_PATROL_END;
   const segs = {};
   TEAM_REPORT_SEGMENTS.forEach(seg => {
