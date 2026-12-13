@@ -2825,7 +2825,7 @@ function eachWeekdayInRange(startDate, endDate) {
 // Tanggal yang benar-benar dicakup izin untuk karyawan ini, mengikuti JADWAL resmi:
 //  - Jadwal Masuk / Piket Malam  -> dicakup (termasuk Sabtu/Minggu kalau memang dijadwalkan masuk)
 //  - Jadwal Standby/Off atau sudah Izin -> dilewati
-//  - Belum ada jadwal sama sekali -> aturan lama (Senin–Jumat)
+//  - Belum ada jadwal sama sekali -> semua hari termasuk Sabtu/Minggu (sama seperti aturan Alpa)
 function leaveWorkingDates(userId, startDate, endDate) {
   const dates = [];
   const cursor = new Date(startDate + "T00:00:00");
@@ -2836,8 +2836,7 @@ function leaveWorkingDates(userId, startDate, endDate) {
     if (sch) {
       if (sch.type === SCHEDULE_TYPE.MASUK || sch.type === SCHEDULE_TYPE.PIKET_MALAM) dates.push(dateStr);
     } else {
-      const dow = cursor.getDay();
-      if (dow !== 0 && dow !== 6) dates.push(dateStr);
+      dates.push(dateStr);
     }
     cursor.setDate(cursor.getDate() + 1);
   }
@@ -13971,7 +13970,7 @@ function teamReportAttendance(date, areaId) {
       tidak.push({ name: u.name, tag: "Izin/Cuti" });
     } else if (r && r.status === STATUS.ALPHA) {
       tidak.push({ name: u.name, tag: "Alpa" });
-    } else if (!r && date === today && eachWeekdayInRange(date, date).length) {
+    } else if (!r && date === today && !(getScheduleFor(u.id, date) && [SCHEDULE_TYPE.OFF, SCHEDULE_TYPE.IZIN].includes(getScheduleFor(u.id, date).type))) { // Off/Izin di jadwal bukan "belum absen"
       tidak.push({ name: u.name, tag: "Belum absen" });
     }
   });
@@ -14080,7 +14079,14 @@ function buildTeamReportRecap(monthKey, areaId) {
   });
   const today = todayDateStrWITA(getTrustedNow());
   getLeaveRequestsForMonth(monthKey).filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
-    const n = eachWeekdayInRange(l.startDate, l.endDate).filter(d => d.startsWith(monthKey) && d <= today).length;
+    // Hari izin = hari yang seharusnya masuk: jadwal Izin (hasil konversi saat izin disetujui) / Masuk / Piket Malam,
+    // atau tanpa jadwal (semua hari sampai Minggu). Hari Off/Standby tidak dihitung.
+    const n = eachDayInRange(l.startDate, l.endDate).filter(d => {
+      if (!d.startsWith(monthKey) || d > today) return false;
+      const sch = getScheduleFor(l.userId, d);
+      if (sch) return sch.type === SCHEDULE_TYPE.IZIN || sch.type === SCHEDULE_TYPE.MASUK || sch.type === SCHEDULE_TYPE.PIKET_MALAM;
+      return true; // tanpa jadwal: semua hari (sampai Minggu), sama seperti aturan Alpa
+    }).length;
     if (n) row(l.userId, l.userName).izin += n;
   });
   getKejadianReportsForMonth(monthKey).filter(k => k.createdAt && inScope(k.userId) && todayDateStrWITA(new Date(k.createdAt)).startsWith(monthKey)).forEach(k => {
@@ -14217,7 +14223,8 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     // siapa yang masuk & tidak masuk (yang tidak masuk karena alpa / izin tanpa pengajuan / belum absen ikut dicatat di keterangan)
     const att = teamReportAttendance(d.date, areaId);
     if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
-    att.tidak.filter(x => !grouped[x.name]).forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
+    const alpa = att.tidak.filter(x => x.tag === "Alpa"); // yang Alpa ditulis di kolom PETUGAS (merah), bukan di Keterangan
+    att.tidak.filter(x => !grouped[x.name] && x.tag !== "Alpa").forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
     if (!foAll.length && !others.length) ket.unshift({ t: "Jalur FO dalam pengawalan dan terpantau aman." });
     const man = manualFor(d.date);
     const manSeg = k => (man && man.segs && man.segs[k]) || null;
@@ -14231,7 +14238,7 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
     const ketChars = Math.max(10, Math.floor(COLS[cK - 1].w * 2.3));
     const estLines = ket.reduce((a, x) => a + Math.max(1, Math.ceil(x.t.length / ketChars)), 0);
     const maxThirdN = Math.max(0, ...TEAM_REPORT_SEGMENTS.map(sg => (teamReportThirdItems(thirdByKey[sg.key], manSeg(sg.key), foByKey[sg.key]) || []).length));
-    const BLOCK = Math.max(6 + maxThirdN, att.hadir.length, Math.ceil(estLines * (REPORT_FONT_SIZE + 1.3) / ROW_PT));
+    const BLOCK = Math.max(6 + maxThirdN, att.hadir.length + alpa.length, Math.ceil(estLines * (REPORT_FONT_SIZE + 1.3) / ROW_PT));
     for (let k = 0; k < BLOCK; k++) ws.getRow(r0 + k).height = ROW_PT;
     const merge = (col, text) => {
       ws.mergeCells(r0, col, r0 + BLOCK - 1, col);
@@ -14284,6 +14291,13 @@ async function exportTeamActivityReport({ monthKey, areaId, cfg, user }) {
       const c = ws.getCell(r0 + i, cL);
       c.value = x.name;
       c.font = FONT;
+      c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    });
+    // yang Alpa: ditulis di bawah petugas yang masuk, merah + tebal
+    alpa.forEach((x, i) => {
+      const c = ws.getCell(r0 + att.hadir.length + i, cL);
+      c.value = x.name + " (Alpa)";
+      c.font = { ...FONT, bold: true, color: RED };
       c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     });
     // paraf: gambar paraf pembuat + nama pembuat di baris terakhir (seperti contoh)
@@ -14422,8 +14436,8 @@ function teamReportDayEntry(d, areaId, manualFor, cfg) {
   });
   const att = teamReportAttendance(d.date, areaId);
   if (!att.hadir.length && !att.tidak.length) d.officers.forEach(n => att.hadir.push({ name: n, tag: "" }));
-  att.tidak.filter(x => !grouped[x.name]).forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
-  const pet = att.hadir.map(x => ({ t: x.name }));
+  att.tidak.filter(x => !grouped[x.name] && x.tag !== "Alpa").forEach(x => ket.push({ t: "Tidak masuk (" + x.tag + "): " + x.name, red: true }));
+  const pet = att.hadir.map(x => ({ t: x.name })).concat(att.tidak.filter(x => x.tag === "Alpa").map(x => ({ t: x.name + " (Alpa)", red: true, bold: true })));
   const start = TEAM_REPORT_PATROL_START, end = TEAM_REPORT_PATROL_END;
   const segs = {};
   TEAM_REPORT_SEGMENTS.forEach(seg => {
