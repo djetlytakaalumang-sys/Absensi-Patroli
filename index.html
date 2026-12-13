@@ -5249,6 +5249,8 @@ function getEffectiveRecordsForUserMonth(userId, userName, monthKey) {
   const user = getUserById(userId);
   const joinDate = user && user.joinDate ? user.joinDate : null;
   const synthetic = [];
+  // Izin yang sudah disetujui juga menutup tanggalnya dari deteksi Alpa (termasuk izin lama di Sabtu/Minggu yang belum punya catatan Izin)
+  const approvedLeaves = (store.leaves || []).filter(l => l.userId === userId && l.status === LEAVE_STATUS.APPROVED);
   // Data presensi live hanya dimuat sejak LIVE_RECORD_DAYS hari terakhir (HP: 7 hari, desktop: 90 hari). Tanggal yang
   // lebih lama dari itu dan bulannya belum diunduh (oldRecordsCache) BELUM DIKETAHUI statusnya,
   // jadi jangan ditebak "Alpa" — nanti salah menandai orang yang sebenarnya sudah presensi.
@@ -5264,6 +5266,7 @@ function getEffectiveRecordsForUserMonth(userId, userName, monthKey) {
     // Ada jadwal resmi: "Off" tidak pernah dihitung Alpa; "Masuk"/"Piket Malam" tanpa presensi = Alpa.
     // Tidak ada jadwal sama sekali: tanpa presensi tetap Alpa (semua hari, termasuk Sabtu/Minggu).
     if (sch && (sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN)) continue;
+    if (approvedLeaves.some(l => l.startDate <= dateStr && dateStr <= l.endDate)) continue;
     synthetic.push({
       id: `synthetic-${userId}-${dateStr}`,
       userId,
@@ -12962,11 +12965,16 @@ function leaveRefNo(lv) {
   const tail = String(lv.id || "").replace(/[^a-z0-9]/gi, "").slice(-4).toUpperCase();
   return kejadianTicketPrefix(u) + "-IZN-" + d + "-" + tail;
 }
+// Tanggal izin yang dihitung: SEMUA hari dari tanggal mulai sampai selesai (Senin sampai Minggu), tidak bergantung jadwal.
+// Jadi izin 1 hari di hari Sabtu = 1 hari, dan 29 Des - 3 Jan = 6 hari.
+function leaveCountedDates(lv) {
+  return eachDayInRange(lv.startDate, lv.endDate);
+}
 function leaveWeekdayCount(lv) {
-  return eachWeekdayInRange(lv.startDate, lv.endDate).length;
+  return leaveCountedDates(lv).length;
 }
 function leaveWeekdaysInMonth(lv, month) {
-  return eachWeekdayInRange(lv.startDate, lv.endDate).filter(d => d.startsWith(month)).length;
+  return leaveCountedDates(lv).filter(d => d.startsWith(month)).length;
 }
 function LeaveReviewTimeline({ lv }) {
   const h = React.createElement;
@@ -13079,7 +13087,7 @@ function LeaveRequestModal({ user, onClose, onSaved }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const rangeOk = form.startDate && form.endDate && form.endDate >= form.startDate;
-  const wd = rangeOk ? eachWeekdayInRange(form.startDate, form.endDate).length : 0;
+  const wd = rangeOk ? leaveCountedDates({ userId: user && user.id, startDate: form.startDate, endDate: form.endDate }).length : 0;
   const cal = rangeOk ? leaveDaysCount(form) : 0;
   function update(field, value) {
     setForm(f => {
@@ -14079,14 +14087,8 @@ function buildTeamReportRecap(monthKey, areaId) {
   });
   const today = todayDateStrWITA(getTrustedNow());
   getLeaveRequestsForMonth(monthKey).filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
-    // Hari izin = hari yang seharusnya masuk: jadwal Izin (hasil konversi saat izin disetujui) / Masuk / Piket Malam,
-    // atau tanpa jadwal (semua hari sampai Minggu). Hari Off/Standby tidak dihitung.
-    const n = eachDayInRange(l.startDate, l.endDate).filter(d => {
-      if (!d.startsWith(monthKey) || d > today) return false;
-      const sch = getScheduleFor(l.userId, d);
-      if (sch) return sch.type === SCHEDULE_TYPE.IZIN || sch.type === SCHEDULE_TYPE.MASUK || sch.type === SCHEDULE_TYPE.PIKET_MALAM;
-      return true; // tanpa jadwal: semua hari (sampai Minggu), sama seperti aturan Alpa
-    }).length;
+    // Hari izin = semua hari (Senin sampai Minggu) dalam rentang izin yang masuk bulan ini dan sudah lewat/hari ini.
+    const n = eachDayInRange(l.startDate, l.endDate).filter(d => d.startsWith(monthKey) && d <= today).length;
     if (n) row(l.userId, l.userName).izin += n;
   });
   getKejadianReportsForMonth(monthKey).filter(k => k.createdAt && inScope(k.userId) && todayDateStrWITA(new Date(k.createdAt)).startsWith(monthKey)).forEach(k => {
