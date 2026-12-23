@@ -1287,6 +1287,22 @@ function areaTzLabel(area) {
   if (n.includes("tengah") || n.includes("barat")) return "WIB";
   return "";
 }
+// Jam terakhir sebuah petugas terpantau, ditulis dalam zona waktu AREA petugas itu (Timur = WITA, Tengah/Barat = WIB),
+// bukan zona perangkat admin yang membuka dashboard. Contoh: "15.42.10 WITA"; kalau bukan hari ini (di zona itu): "22 Des 15.42.10 WITA".
+function formatLastSeenInAreaTz(userId, iso) {
+  if (!iso) return "";
+  const t = new Date(iso);
+  if (isNaN(t.getTime())) return "";
+  const area = getAreas().find(a => a.id === getAreaIdOfUser(userId));
+  const fallback = getWorkTzOfUser();
+  const label = areaTzLabel(area) || fallback.label;
+  const off = label === "WIB" ? 7 : label === "WITA" ? 8 : label === "WIT" ? 9 : fallback.offset;
+  const clock = nowTimeStr(t, off).replace(/:/g, ".");
+  const day = todayDateStrWITA(t, off);
+  const sameDay = day === todayDateStrWITA(new Date(), off);
+  const dm = sameDay ? "" : new Date(day + "T00:00:00").toLocaleDateString("id-ID", { day: "numeric", month: "short" }) + " ";
+  return dm + clock + " " + label;
+}
 function areaAdminAreaIds() {
   const u = window.__activeUser;
   return isAreaAdmin(u) ? u.areaAccess : null;
@@ -20136,7 +20152,13 @@ function AdminPatrolMapPage() {
         fontSize: 12,
         color: "var(--navy-700)"
       }
-    }, "Durasi ", formatDurationShort(elapsed), " · ", visited.length, "/", _userCps.length, " checkpoint · ±", Math.round(p.totalDistanceMeters || 0), " m")), /*#__PURE__*/React.createElement("span", {
+    }, "Durasi ", formatDurationShort(elapsed), " · ", visited.length, "/", _userCps.length, " checkpoint · ±", Math.round(p.totalDistanceMeters || 0), " m"), lastAgoSec != null && lastAgoSec >= 90 ? /*#__PURE__*/React.createElement("p", {
+      style: {
+        fontSize: 12,
+        fontWeight: 600,
+        color: lastAgoSec < 300 ? "var(--amber)" : "var(--red)"
+      }
+    }, "Terakhir terpantau ", formatLastSeenInAreaTz(p.userId, lastSeenIso)) : null), /*#__PURE__*/React.createElement("span", {
       style: {
         fontSize: 11,
         fontWeight: 700,
