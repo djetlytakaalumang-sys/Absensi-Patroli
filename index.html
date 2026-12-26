@@ -958,6 +958,8 @@ html[data-theme="dark"] .pn-root{--pn-track:rgba(255,255,255,.09);}
 .pn-score-pill small{font-weight:500; font-size:11px; color:var(--t-faint);}
 .pn-emp-wrap{display:flex; flex-direction:column; gap:14px; min-width:0;}
 .pn-emp{display:flex; flex-direction:column; justify-content:space-between;}
+.pn-chart{display:flex; flex-direction:column;}
+.pn-chart-body{flex:1 1 auto; min-height:260px; position:relative;}
 @media (min-width:1061px){
   .pn-grid{align-items:stretch;}
   .pn-left,.pn-right{display:contents;}
@@ -4479,12 +4481,19 @@ function getAttendanceBreakdown(userId, monthKey) {
   const maxLateMinutes = lateMinutesList.length ? lateMinutesList[lateMinutesList.length - 1] : 0;
   const LATE_OUTLIER_THRESHOLD_MIN = 180; // >3 jam dianggap tidak wajar untuk kategori "Terlambat", kemungkinan salah input
   const outlierLateCount = lateMinutesList.filter(m => m > LATE_OUTLIER_THRESHOLD_MIN).length;
+  // Izin/Cuti = jumlah HARI (Senin-Minggu, tanggal berbeda) dari izin yang disetujui di bulan ini sampai hari ini,
+  // digabung dengan catatan presensi berstatus Izin. Satu aturan dengan rekap Laporan Tim & durasi di halaman Izin/Cuti.
+  const izinDates = new Set(records.filter(r => r.status === STATUS.IZIN).map(r => r.date));
+  const todayStr = todayDateStr();
+  (store.leaves || []).filter(l => l.userId === userId && l.status === LEAVE_STATUS.APPROVED).forEach(l => {
+    eachDayInRange(l.startDate, l.endDate).forEach(d => { if (d.startsWith(monthKey) && d <= todayStr) izinDates.add(d); });
+  });
   return {
     hadir: records.filter(r => r.status === STATUS.HADIR).length,
     terlambat: lateRecords.length,
     pikMalam: records.filter(r => r.status === STATUS.PIKET_MALAM).length,
     alpha: records.filter(r => r.status === STATUS.ALPHA).length,
-    izin: records.filter(r => r.status === STATUS.IZIN).length,
+    izin: izinDates.size,
     avgLateMinutes: medianLateMinutes,
     maxLateMinutes,
     outlierLateCount,
@@ -8461,6 +8470,39 @@ function i18nPhrase(lang, t) {
   cache[t] = res;
   return res;
 }
+// ===== Terjemahan tambahan (Penilaian Tim, Laporan Kejadian, patroli) =====
+const I18N_EXTRA5 = {
+  "Skor Total": "Total Score",
+  "Distribusi Kehadiran": "Attendance Distribution",
+  "Belum ada skor": "No score yet",
+  "Filter grade": "Filter by grade",
+  "Naik (kecil → besar)": "Ascending (small → large)",
+  "Turun (besar → kecil)": "Descending (large → small)",
+  "↑ Naik": "↑ Asc",
+  "↓ Turun": "↓ Desc",
+  "Ringkasan penilaian": "Rating summary",
+  "Semua grade": "All grades",
+  "Rapikan nomor tiket": "Tidy up ticket numbers",
+  "Membuat nomor…": "Creating numbers…",
+  "Lihat peta": "View map",
+  "Jalur OSP terbanyak": "Top OSP routes",
+  "Belum ada laporan dengan jalur OSP.": "No reports with an OSP route yet.",
+  "Unduh": "Download",
+  "Unduh lampiran": "Download attachment",
+  "Ubah": "Edit",
+  "Ubah lokasi": "Edit location",
+  "Alamat / nama lokasi kejadian": "Address / incident location name",
+  "Terakhir terpantau": "Last seen"
+};
+Object.keys(I18N_EXTRA5).forEach(k => { if (!Object.prototype.hasOwnProperty.call(I18N_DICTS.en, k)) I18N_DICTS.en[k] = I18N_EXTRA5[k]; });
+I18N_PAT.en.push(
+  [/^Skor total · Grade (.+)$/, (g) => "Total score · Grade " + g],
+  [/^Buat nomor tiket \((\d+)\)$/, (n) => "Create ticket numbers (" + n + ")"],
+  [/^Merapikan… (.+)$/, (x) => "Tidying up… " + x],
+  [/^Lokasi diubah oleh (.+)$/, (x) => "Location edited by " + x],
+  [/^Terakhir terpantau (.+)$/, (x) => "Last seen " + x],
+  [/^(\d+) laporan$/, (n) => n + (n === "1" ? " report" : " reports")]
+);
 let _lang = "id";
 try { const sv = localStorage.getItem("app_lang"); if (sv && I18N_LANGS.includes(sv)) _lang = sv; } catch (e) {}
 const _i18nTxt = new WeakMap(), _i18nAtt = new WeakMap();
@@ -16034,7 +16076,10 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
 function AdminDashboard({
   onNavigate
 }) {
-  const [dateFilter, setDateFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [histVer, setHistVer] = useState(0);
+  const [histLoading, setHistLoading] = useState(false);
   const [nameFilter, setNameFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [detailRecord, setDetailRecord] = useState(null);
@@ -16056,12 +16101,32 @@ function AdminDashboard({
     const d = new Date(y, m - 2, 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   })();
+  // Riwayat sampai 6 bulan ke belakang: bulan lama (di luar jendela data live) diambil dari server saat rentang tanggalnya memintanya.
+  const todayWITA = todayDateStrWITA(getTrustedNow());
+  const histMin = (() => { const d = new Date(todayWITA + "T00:00:00"); d.setMonth(d.getMonth() - 6); return todayDateStr(d); })();
+  const rangeLo = dateFrom && dateTo && dateFrom > dateTo ? dateTo : dateFrom;
+  const rangeHi = dateFrom && dateTo && dateFrom > dateTo ? dateFrom : dateTo;
+  const rangeMonths = (() => {
+    if (!rangeLo && !rangeHi) return [];
+    let lo = (rangeLo || histMin).slice(0, 7), hi = (rangeHi || todayWITA).slice(0, 7);
+    if (lo < histMin.slice(0, 7)) lo = histMin.slice(0, 7);
+    const out = [];
+    for (let [y, m] = lo.split("-").map(Number); out.length < 8; ) {
+      const key = y + "-" + String(m).padStart(2, "0");
+      if (key > hi) break;
+      out.push(key);
+      m++; if (m > 12) { m = 1; y++; }
+    }
+    return out;
+  })();
+  const rangeKey = rangeMonths.join(",");
   const allRecords = useMemo(() => {
-    const real = getRecords().filter(r => inDashArea(r.userId)).map(withEffectiveStatus);
+    const base = rangeMonths.length ? _mergeById(getRecords(), rangeMonths.flatMap(m => oldRecordsCache[m] || []), r => r.id || (r.userId + "|" + r.date)) : getRecords();
+    const real = base.filter(r => inDashArea(r.userId)).map(withEffectiveStatus);
     const realKeys = new Set(real.map(r => `${r.userId}__${r.date}`));
     const synthetic = [];
     users.forEach(u => {
-      [mk, mkPrev].forEach(k => {
+      [...new Set([mk, mkPrev, ...rangeMonths])].forEach(k => {
         getEffectiveRecordsForUserMonth(u.id, u.name, k).forEach(r => {
           if (r.synthetic && !realKeys.has(`${r.userId}__${r.date}`)) synthetic.push(r);
         });
@@ -16078,13 +16143,24 @@ function AdminDashboard({
       if (kb) return 1;
       return 0;
     });
-  }, [users, mk, mkPrev, store.schedules, store.leaves]);
+  }, [users, mk, mkPrev, store.schedules, store.leaves, store.records, rangeKey, histVer]);
+  useEffect(() => {
+    if (!rangeMonths.length) return undefined;
+    const cutoff = todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000));
+    const need = rangeMonths.filter(m => m + "-01" < cutoff && !oldRecordsCache[m]);
+    if (!need.length) return undefined;
+    let alive = true;
+    setHistLoading(true);
+    Promise.all(need.map(m => ensureRecordsForMonthLoaded(m).catch(() => null))).finally(() => { if (alive) { setHistLoading(false); setHistVer(v => v + 1); } });
+    return () => { alive = false; };
+  }, [rangeKey]);
   const filtered = useMemo(() => allRecords.filter(r => {
-    if (dateFilter && r.date !== dateFilter) return false;
+    if (rangeLo && r.date < rangeLo) return false;
+    if (rangeHi && r.date > rangeHi) return false;
     if (nameFilter && !r.userName.toLowerCase().includes(nameFilter.toLowerCase())) return false;
     if (statusFilter !== "all" && r.status !== statusFilter) return false;
     return true;
-  }), [allRecords, dateFilter, nameFilter, statusFilter]);
+  }), [allRecords, rangeLo, rangeHi, nameFilter, statusFilter]);
   // PENTING: pakai todayDateStrWITA(getTrustedNow()) — BUKAN todayDateStr() biasa — supaya
   // "hari ini" versi dashboard admin ini SELALU cocok dengan tanggal WITA yang sebenarnya
   // tersimpan di data presensi/patroli (yang juga selalu dicatat pakai WITA, lihat
@@ -16135,7 +16211,8 @@ function AdminDashboard({
   const safePage = Math.min(page, totalPages);
   const paged = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   function clearFilters() {
-    setDateFilter("");
+    setDateFrom("");
+    setDateTo("");
     setNameFilter("");
     setStatusFilter("all");
     setPage(1);
@@ -16666,19 +16743,35 @@ function AdminDashboard({
     style: {
       paddingLeft: 36
     }
-  })), /*#__PURE__*/React.createElement("input", {
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "flex",
+    style: { alignItems: "center", gap: 8, flexWrap: "wrap" }
+  }, [["Dari", dateFrom, v => { setDateFrom(v); setPage(1); }, histMin, dateTo || todayWITA], ["Sampai", dateTo, v => { setDateTo(v); setPage(1); }, dateFrom || histMin, todayWITA]].map(([lab, val, set, mn, mx]) => /*#__PURE__*/React.createElement("label", {
+    key: lab,
+    style: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "var(--navy-700)" }
+  }, lab, /*#__PURE__*/React.createElement("input", {
     type: "date",
-    value: dateFilter,
-    onChange: e => {
-      setDateFilter(e.target.value);
+    className: "input",
+    value: val,
+    min: mn,
+    max: mx,
+    onChange: e => set(e.target.value),
+    style: { width: "auto", color: "var(--navy-700)" }
+  }))), [["7 hari", 6], ["30 hari", 29], ["6 bulan", null]].map(([lab, back]) => /*#__PURE__*/React.createElement("button", {
+    key: lab,
+    type: "button",
+    className: "btn btn-sm",
+    onClick: () => {
+      const d = new Date(todayWITA + "T00:00:00");
+      if (back != null) d.setDate(d.getDate() - back);
+      setDateFrom(back == null ? histMin : todayDateStr(d));
+      setDateTo(todayWITA);
       setPage(1);
     },
-    className: "input",
-    style: {
-      width: "auto",
-      color: "var(--navy-700)"
-    }
-  }), (dateFilter || nameFilter || statusFilter !== "all") && /*#__PURE__*/React.createElement("button", {
+    style: { background: "var(--navy-50)", color: "var(--navy-700)", border: "1px solid var(--line)" }
+  }, lab)), histLoading && /*#__PURE__*/React.createElement("span", {
+    style: { fontSize: 12, color: "var(--navy-700)" }
+  }, "Memuat riwayat…")), (dateFrom || dateTo || nameFilter || statusFilter !== "all") && /*#__PURE__*/React.createElement("button", {
     onClick: clearFilters,
     style: {
       fontSize: 12,
@@ -20805,7 +20898,14 @@ function PenilaianAdminPage() {
     { name: "Izin", value: agg.izin, fill: "#9db0bd" }
   ];
   const pieTotal = PIE.reduce((s, d) => s + d.value, 0);
-  const compareData = rows.map(r => ({ name: r.userName.split(" ")[0], Kehadiran: r.attendance ?? 0, Patroli: r.patrol ?? 0 }));
+  // Nama lengkap di sumbu X; dipecah per kata ke maksimal 3 baris supaya tidak bertabrakan
+  const wrapName = (name, max = 14) => {
+    const lines = []; let cur = "";
+    String(name || "").split(/\s+/).filter(Boolean).forEach(w => { if (cur && (cur + " " + w).length > max) { lines.push(cur); cur = w; } else cur = cur ? cur + " " + w : w; });
+    if (cur) lines.push(cur);
+    return lines.slice(0, 3);
+  };
+  const compareData = rows.map(r => ({ name: r.userName, Kehadiran: r.attendance ?? 0, Patroli: r.patrol ?? 0 }));
   const qn = q.trim().toLowerCase();
   const topRows = rows.filter(r => r.rank === 1 && r.total != null); // kartu kiri: hanya peringkat 1
   const effSortKey = (sortKey === "pikMalam" && !nightOn) ? "rank" : sortKey; // kolom Piket Malam disembunyikan -> jangan urut berdasarkan itu
@@ -20911,16 +21011,19 @@ function PenilaianAdminPage() {
         compareData.length > 0 && h("div", { className: "card pn-card pn-chart" },
           panelHead("Kehadiran vs Patroli per Karyawan"),
           h("div", { className: "pn-leg-row" }, legendDot("#0b6b62", "Kehadiran"), legendDot("#2fb3a3", "Patroli")),
-          h("div", { style: { overflowX: "auto" } },
-            h("div", { style: { minWidth: Math.max(280, compareData.length * 56) } },
-              h(ResponsiveContainer, { width: "100%", height: 280 },
+          h("div", { className: "pn-chart-body" },
+            h("div", { style: { position: "absolute", inset: 0, overflowX: "auto", overflowY: "hidden" } },
+              h("div", { style: { minWidth: Math.max(280, compareData.length * 96), height: "100%" } },
+              h(ResponsiveContainer, { width: "100%", height: "100%" },
                 h(BarChart, { data: compareData, barGap: 3, barCategoryGap: "24%", margin: { top: 10, right: 8, left: 0, bottom: 0 } },
                   h(CartesianGrid, { vertical: false, stroke: "var(--line)", strokeDasharray: "3 3" }),
-                  h(XAxis, { dataKey: "name", tick: { fontSize: 11, fill: "var(--navy-700)" }, axisLine: false, tickLine: false }),
+                  h(XAxis, { dataKey: "name", interval: 0, height: 58, axisLine: false, tickLine: false,
+                    tick: ({ x, y, payload }) => h("text", { x, y: y + 12, textAnchor: "middle", fontSize: 11, fill: "var(--navy-700)" },
+                      wrapName(payload.value).map((ln, i) => h("tspan", { key: i, x, dy: i === 0 ? 0 : 13 }, ln))) }),
                   h(YAxis, { tick: { fontSize: 11, fill: "var(--navy-700)" }, axisLine: false, tickLine: false, domain: [0, 100], width: 30 }),
                   h(Tooltip, { cursor: { fill: "var(--slate-mist)" }, contentStyle: tip }),
                   h(Bar, { dataKey: "Kehadiran", fill: "#0b6b62", radius: [5, 5, 0, 0], maxBarSize: 22, background: { fill: "var(--pn-track)", radius: 5 } }),
-                  h(Bar, { dataKey: "Patroli", fill: "#2fb3a3", radius: [5, 5, 0, 0], maxBarSize: 22 })))))),
+                  h(Bar, { dataKey: "Patroli", fill: "#2fb3a3", radius: [5, 5, 0, 0], maxBarSize: 22 }))))))),
 
         h("div", { className: "card pn-card pn-table" },
           panelHead("Papan Peringkat", h(Button, { variant: "outline", size: "sm", onClick: () => exportPenilaianToPDF(rows, monthKey) }, h(Icon, { name: "download", size: 14 }), " Export")),
