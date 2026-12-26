@@ -1434,14 +1434,14 @@ const _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platfo
 // Dokumen presensi (selfie base64), izin (lampiran), dan kejadian (foto) berukuran besar. Listener
 // live mengunduh SEMUANYA sebelum halaman login tampil -> HP (iOS/Android) kehabisan memori & crash.
 // Di HP, jendela data live dipersempit; bulan lama tetap diambil sekali-ambil saat dibuka
-// (ensureRecordsForMonthLoaded). Desktop tidak berubah (90/60 hari).
+// (ensureRecordsForMonthLoaded). Desktop memuat 6 bulan (184 hari).
 const _isPhone = _isIOS || /Android|Mobile/i.test(navigator.userAgent);
 // Di HP, daftar rit (checkpointPasses) dimuat SETELAH login. Sebelum selesai, jangan catat rit baru:
 // aturan anti-ganda bergantung pada daftar itu.
 let _cpPassesLoaded = !_isPhone;
-const LIVE_RECORD_DAYS = _isPhone ? 7 : 90;
-const LIVE_PATROL_DAYS = _isPhone ? 7 : 60;
-const LIVE_CP_DAYS = _isPhone ? 7 : 90;
+const LIVE_RECORD_DAYS = _isPhone ? 7 : 184;
+const LIVE_PATROL_DAYS = _isPhone ? 7 : 184;
+const LIVE_CP_DAYS = _isPhone ? 7 : 184;
 const LIVE_LEAVE_LIMIT = _isPhone ? 30 : 0;     // 0 = tanpa batas
 const LIVE_KEJADIAN_LIMIT = _isPhone ? 30 : 0;
 if (!_isIOS) {
@@ -1765,6 +1765,7 @@ async function _initFirestoreOnce() {
     } else {
       store[key] = docs;
     }
+    if (key === "patrols" || key === "checkpointPasses") _mergeHistory(key);
   }
   let _oneTimeTasksStarted = false;
   async function runOneTimeInitTasks() {
@@ -2297,6 +2298,64 @@ async function ensureReportDataForMonthLoaded(monthKey) {
   if (LIVE_LEAVE_LIMIT) jobs.push(ensureLeavesForMonthLoaded(monthKey));
   await Promise.all(jobs);
 }
+// ===== Riwayat patroli & checkpoint bulan LAMA (di luar jendela data live) =====
+// Diambil sekali-ambil saat bulannya dibuka, lalu digabung ke store supaya rekap CP & penilaian ikut menghitungnya.
+const _histDocs = { patrols: new Map(), checkpointPasses: new Map() };
+const _histFetch = {};
+function _mergeHistory(key) {
+  if (!_histDocs[key].size) return;
+  const merged = _mergeById(store[key], Array.from(_histDocs[key].values()), x => x.id);
+  if (key === "checkpointPasses") merged.sort((a, b) => a.time < b.time ? 1 : -1);
+  store[key] = merged;
+}
+function _purgeHistory(key, match) {
+  _histDocs[key].forEach((d, id) => { if (match(d)) _histDocs[key].delete(id); });
+}
+function ensureHistoryForMonth(monthKey) {
+  const specs = [["patrols", COL.PATROLS, LIVE_PATROL_DAYS], ["checkpointPasses", COL.CHECKPOINT_PASSES, LIVE_CP_DAYS]];
+  return Promise.all(specs.map(([key, col, days]) => {
+    const from = monthKey + "-01";
+    const cut = todayDateStrWITA(new Date(Date.now() - days * 864e5));
+    if (from >= cut) return null;
+    const id = key + "|" + monthKey;
+    if (!_histFetch[id]) {
+      _histFetch[id] = withTimeout(db.collection(col).where("date", ">=", from).where("date", "<=", _lastDateOfMonth(monthKey)).get(), 30000, "Gagal mengambil riwayat patroli/checkpoint dari server").then(snap => {
+        snap.docs.forEach(d => { const x = d.data(); if (x.date < cut) _histDocs[key].set(x.id, x); });
+        _mergeHistory(key);
+        _notifyStore();
+      }).catch(err => {
+        delete _histFetch[id];
+        throw err;
+      });
+    }
+    return _histFetch[id];
+  }));
+}
+function useMonthHistory(monthKey) {
+  const [state, setState] = useState({ loading: false, error: "" });
+  useEffect(() => {
+    const months = String(monthKey || "").split(",").filter(m => /^\d{4}-\d{2}$/.test(m));
+    if (!months.length) return undefined;
+    let alive = true;
+    setState({ loading: true, error: "" });
+    Promise.all(months.map(ensureHistoryForMonth)).then(
+      () => { if (alive) setState({ loading: false, error: "" }); },
+      err => { if (alive) setState({ loading: false, error: err.message || "Gagal mengambil riwayat dari server. Coba lagi." }); });
+    return () => { alive = false; };
+  }, [monthKey]);
+  return state;
+}
+// Hari Izin/Cuti satu karyawan dalam satu bulan, termasuk tanggal yang belum lewat (sama dengan tanda "I" di jadwal):
+// Jadwal jadi patokan (izin disetujui mengubah jadwal Masuk/Piket/Standby menjadi Izin).
+// Catatan presensi Izin & pengajuan disetujui hanya dipakai untuk tanggal yang tidak punya jadwal.
+function izinDatesForMonth(userId, monthKey, records, leaves) {
+  const dates = new Set();
+  const add = d => { if (d && d.startsWith(monthKey)) dates.add(d); };
+  (records || []).forEach(r => { if (r.userId === userId && r.status === STATUS.IZIN) add(r.date); });
+  (leaves || []).forEach(l => { if (l.userId === userId && l.status === LEAVE_STATUS.APPROVED) eachDayInRange(l.startDate, l.endDate).forEach(add); });
+  getSchedulesForUserMonth(userId, monthKey).forEach(sc => { if (sc.type === SCHEDULE_TYPE.IZIN) add(sc.date); else dates.delete(sc.date); });
+  return dates;
+}
 function getRecordsByUser(userId) {
   const live = store.records.filter(r => r.userId === userId);
   const cachedMonthKeys = Object.keys(oldRecordsCache);
@@ -2454,6 +2513,8 @@ async function deleteUser(id) {
   _notifyStore();
   try {
     await withTimeout(Promise.all([db.collection(COL.USERS).doc(id).delete(), db.collection(COL.RECORDS).where("userId", "==", id).get().then(snap => Promise.all(snap.docs.map(d => d.ref.delete()))), db.collection(COL.PATROLS).where("userId", "==", id).get().then(snap => Promise.all(snap.docs.map(d => d.ref.delete()))), db.collection(COL.CHECKPOINT_PASSES).where("userId", "==", id).get().then(snap => Promise.all(snap.docs.map(d => d.ref.delete())))]), 20000, "Gagal menghapus akun dari server");
+    _purgeHistory("patrols", p => p.userId === id);
+    _purgeHistory("checkpointPasses", p => p.userId === id);
     return true;
   } catch (err) {
     // Rollback total — kembalikan semua data lokal spt semula, supaya admin tidak mengira
@@ -2498,6 +2559,7 @@ async function deleteCheckpointPasses(passes) {
       passes.slice(i, i + 400).forEach(p => batch.delete(db.collection(COL.CHECKPOINT_PASSES).doc(p.id)));
       await withTimeout(batch.commit(), 30000, "Gagal menghapus rit ganda dari server");
     }
+    _purgeHistory("checkpointPasses", p => ids.has(p.id));
     return passes.length;
   } catch (err) {
     store.checkpointPasses = previous;
@@ -2852,7 +2914,7 @@ function leaveWorkingDates(userId, startDate, endDate) {
     const dateStr = todayDateStr(cursor);
     const sch = getScheduleFor(userId, dateStr);
     if (sch) {
-      if (sch.type === SCHEDULE_TYPE.MASUK || sch.type === SCHEDULE_TYPE.PIKET_MALAM) dates.push(dateStr);
+      if (sch.type === SCHEDULE_TYPE.MASUK || sch.type === SCHEDULE_TYPE.PIKET_MALAM || sch.type === SCHEDULE_TYPE.OFF) dates.push(dateStr);
     } else {
       dates.push(dateStr);
     }
@@ -3303,10 +3365,10 @@ function getLastCheckpointPassForUserOnDate(userId, dateStr) {
 }
 // Rekap jumlah rit (lintas checkpoint) per karyawan untuk 1 tanggal tertentu.
 // checkpointId null/undefined = hitung semua checkpoint digabung (byCheckpoint tetap dipecah per checkpoint).
-function getRitRecap(dateStr, checkpointId, areaFilter = "all") {
+function getRitRecap(dateStr, checkpointId, areaFilter = "all", dateTo = dateStr) {
   const employees = getUsers().filter(u => u.role === ROLES.EMPLOYEE && userInArea(u.id, areaFilter));
   const allCheckpoints = getCheckpointsForArea(areaFilter);
-  const passesOnDate = store.checkpointPasses.filter(p => p.date === dateStr && (!checkpointId || p.checkpointId === checkpointId));
+  const passesOnDate = store.checkpointPasses.filter(p => p.date >= dateStr && p.date <= dateTo && (!checkpointId || p.checkpointId === checkpointId));
   return employees.map(u => {
     const userPasses = passesOnDate.filter(p => p.userId === u.id).sort((a, b) => a.time < b.time ? -1 : 1);
     const byCheckpoint = {};
@@ -3362,7 +3424,7 @@ function approvedLeaveIndex() {
   return _leaveIdx;
 }
 function withLeaveOverlay(sch) {
-  if (!sch || sch.type !== SCHEDULE_TYPE.MASUK && sch.type !== SCHEDULE_TYPE.PIKET_MALAM) return sch;
+  if (!sch || sch.type !== SCHEDULE_TYPE.MASUK && sch.type !== SCHEDULE_TYPE.PIKET_MALAM && sch.type !== SCHEDULE_TYPE.OFF) return sch;
   const list = approvedLeaveIndex().get(sch.userId);
   if (!list) return sch;
   const lv = list.find(l => l.startDate <= sch.date && sch.date <= l.endDate);
@@ -3488,7 +3550,7 @@ async function importSchedules(entries) {
           leaveId: cur.leaveId,
           prevType: entry.type
         };
-      } else if (entry.type === SCHEDULE_TYPE.MASUK || entry.type === SCHEDULE_TYPE.PIKET_MALAM) {
+      } else if (entry.type === SCHEDULE_TYPE.MASUK || entry.type === SCHEDULE_TYPE.PIKET_MALAM || entry.type === SCHEDULE_TYPE.OFF) {
         // Jadwal baru untuk tanggal yang belum pernah berjadwal tapi masuk rentang izin disetujui.
         const lv = store.leaves.find(l => l.status === LEAVE_STATUS.APPROVED && l.userId === entry.userId && l.startDate <= entry.date && entry.date <= l.endDate);
         const alreadyIn = store.records.some(r => r.userId === entry.userId && r.date === entry.date && r.checkInTime);
@@ -4481,13 +4543,8 @@ function getAttendanceBreakdown(userId, monthKey) {
   const maxLateMinutes = lateMinutesList.length ? lateMinutesList[lateMinutesList.length - 1] : 0;
   const LATE_OUTLIER_THRESHOLD_MIN = 180; // >3 jam dianggap tidak wajar untuk kategori "Terlambat", kemungkinan salah input
   const outlierLateCount = lateMinutesList.filter(m => m > LATE_OUTLIER_THRESHOLD_MIN).length;
-  // Izin/Cuti = jumlah HARI (Senin-Minggu, tanggal berbeda) dari izin yang disetujui di bulan ini sampai hari ini,
-  // digabung dengan catatan presensi berstatus Izin. Satu aturan dengan rekap Laporan Tim & durasi di halaman Izin/Cuti.
-  const izinDates = new Set(records.filter(r => r.status === STATUS.IZIN).map(r => r.date));
-  const todayStr = todayDateStr();
-  (store.leaves || []).filter(l => l.userId === userId && l.status === LEAVE_STATUS.APPROVED).forEach(l => {
-    eachDayInRange(l.startDate, l.endDate).forEach(d => { if (d.startsWith(monthKey) && d <= todayStr) izinDates.add(d); });
-  });
+  // Izin/Cuti = jumlah HARI dalam bulan ini, termasuk izin disetujui yang tanggalnya belum lewat.
+  const izinDates = izinDatesForMonth(userId, monthKey, records, store.leaves);
   return {
     hadir: records.filter(r => r.status === STATUS.HADIR).length,
     terlambat: lateRecords.length,
@@ -6112,7 +6169,7 @@ function exportKejadianToPDF(reports, filenamePrefix = "laporan-kejadian", filte
 
 // ===== Ekspor Rekap Checkpoint (CP): Excel & PDF, per tanggal / per bulan =====
 // Mengikuti mode & filter yang sedang aktif di halaman Rekap Checkpoint (CP).
-function buildRitRecapExport({ mode, dateStr, monthStr, checkpointId, nameQuery, areaFilter = "all", sortMode = "default" }) {
+function buildRitRecapExport({ mode, dateStr, dateTo = dateStr, monthStr, checkpointId, nameQuery, areaFilter = "all", sortMode = "default" }) {
   // Urutan nama sama dengan pilihan di halaman Rekap CP: default / A-Z / Z-A
   const sortRows = arr => {
     if (sortMode === "default") return arr;
@@ -6125,7 +6182,8 @@ function buildRitRecapExport({ mode, dateStr, monthStr, checkpointId, nameQuery,
   const keep = r => !q || r.userName.toLowerCase().includes(q);
   const cpLabel = (checkpointId ? (cps[0] ? cps[0].name : "-") : "Semua Checkpoint") + (areaFilter && areaFilter !== "all" ? " | Area: " + getAreaName(areaFilter) : "");
   if (mode === "harian") {
-    const rows = getRitRecap(dateStr, checkpointId || null, areaFilter).filter(keep).map(r => ({
+    const isRange = dateTo !== dateStr;
+    const rows = getRitRecap(dateStr, checkpointId || null, areaFilter, dateTo).filter(keep).map(r => ({
       userId: r.userId,
       avatarColor: r.avatarColor,
       name: r.userName,
@@ -6135,7 +6193,7 @@ function buildRitRecapExport({ mode, dateStr, monthStr, checkpointId, nameQuery,
       passes: r.passes.map((p, i) => ({
         n: i + 1,
         cp: p.checkpointName,
-        time: (formatDateTimeShortID(p.time).split(", ")[1] || "")
+        time: isRange ? formatDateTimeShortID(p.time) : (formatDateTimeShortID(p.time).split(", ")[1] || "")
       }))
     }));
     // Perbandingan rute Tim Manado vs Tim Minut (sama dengan kartu Bonus CP di halaman)
@@ -6152,13 +6210,13 @@ function buildRitRecapExport({ mode, dateStr, monthStr, checkpointId, nameQuery,
           extra: [...map.entries()].filter(([lower]) => !routeLower.has(lower)).map(([, orig]) => orig)
         };
       };
-      teamCompare = cmpTeams.length >= 1 ? {
+      teamCompare = !isRange && cmpTeams.length >= 1 ? {
         teams: cmpTeams.map((t, i) => col(t, cmpMaps[i])),
         bothPatrolled: cmpMaps.filter(m => m.size > 0).length >= 2 || cmpTeams.some(t => bonusIds.has(t.id)),
         bonus: cmpTeams.some(t => bonusIds.has(t.id))
       } : null;
     } catch (e) { teamCompare = null; }
-    return { mode, periodLabel: formatDateShortID(dateStr), fileKey: dateStr, cps, cpLabel, rows: sortRows(rows), teamCompare };
+    return { mode, periodLabel: isRange ? formatDateShortID(dateStr) + " - " + formatDateShortID(dateTo) : formatDateShortID(dateStr), fileKey: isRange ? dateStr + "_sd_" + dateTo : dateStr, cps, cpLabel, rows: sortRows(rows), teamCompare };
   }
   const [y, m] = monthStr.split("-").map(Number);
   const days = new Date(y, m, 0).getDate();
@@ -7120,7 +7178,7 @@ const I18N_DICTS = { en: {
 "Dashboard":"Dashboard","Monitoring Lapangan":"Field Monitoring","Pengajuan":"Requests","Pengajuan Izin":"Leave Requests","Pengaturan":"Settings","Jam & Presensi":"Hours & Attendance","Checkpoint & Lokasi":"Checkpoints & Locations","Hak Akses":"Access Rights","Backup & Arsip":"Backup & Archive","Panduan":"Guide","Presensi":"Attendance","Monitoring Patroli Team":"Patrol Team Monitoring","Patroli":"Patrol","Jadwal":"Schedule","Jadwal Kerja":"Work Schedule","Penilaian":"Scoring","Riwayat":"History","Profil":"Profile","Profil Saya":"My Profile","Izin / Cuti":"Leave","Izin/Cuti":"Leave","Lembur":"Overtime","Keluar":"Log out","Login":"Log in","User Name":"User Name","Password":"Password","Remember me":"Remember me","Memeriksa...":"Checking...","Lupa kata sandi? Hubungi administrator.":"Forgot your password? Contact the administrator.","Username atau kata sandi salah.":"Incorrect username or password.","Username dan kata sandi wajib diisi.":"Username and password are required.","Menghubungkan ke server…":"Connecting to server…","Menghubungkan ke server...":"Connecting to server...","Tampilkan kata sandi":"Show password","Sembunyikan kata sandi":"Hide password","Tema gelap":"Dark theme","Tema terang":"Light theme","Ganti ke tema gelap":"Switch to dark theme","Ganti ke tema terang":"Switch to light theme","Cari menu…":"Search menu…","Menu tidak ditemukan":"Menu not found","Notifikasi":"Notifications","Tidak ada notifikasi baru.":"No new notifications.","Profil saya":"My profile",
 "Hadir":"Present","Terlambat":"Late","Alpa":"Absent","Izin":"Leave","Piket Malam":"Night Duty","Piket Mlm":"Night Duty","Masuk":"In","Off":"Off","Standby On Call":"Standby On Call","Super Admin":"Super Admin","Karyawan":"Employee","Menunggu":"Pending","Disetujui":"Approved","Ditolak":"Rejected","Semua":"All","Baru":"New","Diproses":"In progress","Selesai":"Done","Baru & Diproses":"New & In progress","Belum Absen":"Not Checked In","Belum":"Not yet",
 "Halo,":"Hello,","Berikut ringkasan kehadiran Anda hari ini.":"Here is your attendance summary for today.","Absen Masuk":"Check In","Absen Pulang":"Check Out","Presensi hari ini selesai":"Today's attendance is complete","Anda sedang izin/cuti hari ini":"You are on leave today","Menyimpan data presensi…":"Saving attendance data…","Memverifikasi lokasi GPS (mengambil 3 sampel)…":"Verifying GPS location (taking 3 samples)…","Selfie Absen Masuk":"Check-in Selfie","Selfie Absen Pulang":"Check-out Selfie","Jam Masuk":"Check-in Time","Jam Pulang":"Check-out Time","Lokasi Masuk":"Check-in Location","Lokasi Pulang":"Check-out Location","Belum absen pulang":"Not checked out yet","Bulan ini":"This month","Riwayat Presensi":"Attendance History","Grafik Kehadiran Bulan Ini":"Attendance Chart This Month","Tidak ada catatan pada periode ini.":"No records in this period.","Tidak ada catatan":"No records","Tidak ada":"None","Buka di Google Maps":"Open in Google Maps","Lihat detail":"View details","Detail":"Details","Tanggal":"Date","Nama":"Name","Status":"Status","Pulang":"Out","Jabatan":"Position","Departemen":"Department","Total":"Total","Bulan":"Month","Hari":"Day","Hari ini":"Today","Jam":"Time","Waktu":"Time","Lokasi":"Location","Aksi":"Actions",
-"Total laporan kejadian":"Total incident reports","Laporan baru":"New reports","Sedang diproses":"In progress","Darurat aktif":"Active emergencies","Tingkat selesai":"Completion rate","belum ditangani":"not yet handled","Semua laporan":"All reports","Per kategori":"By category","Laporan untuk ditinjau":"Reports to review","Tinjau":"Review","Darurat & belum selesai":"Emergency & unresolved","Kuartal":"Quarter","Dari laporan masuk sampai selesai · sesuai area dashboard":"From report received to resolved · per dashboard area","Belum ada laporan kejadian yang masuk.":"No incident reports received yet.","Belum ada laporan pada periode ini.":"No reports in this period.","Tidak ada laporan kejadian pada periode ini.":"No incident reports in this period.","Tidak ada laporan kejadian yang perlu ditinjau.":"No incident reports need review.","Buka halaman Laporan Kejadian":"Open Incident Reports page","Buka menu Laporan Kejadian":"Open Incident Reports menu","Total Karyawan":"Total Employees","Hadir Hari Ini":"Present Today","Terlambat Hari Ini":"Late Today","Piket Malam Hari Ini":"Night Duty Today","Alpa Bulan Ini":"Absent This Month","Analitik Kehadiran":"Attendance Analytics","Presensi & Patroli Tim":"Team Attendance & Patrol","Aktivitas Terkini":"Recent Activity","Tambah Pengguna":"Add User","Tambah Anggota":"Add Member","Durasi lembur":"Overtime duration","Hari & tanggal":"Day & date","Diajukan":"Submitted","Diinput":"Entered","Lama proses":"Processing time","Keputusan":"Decision","Diinput oleh admin":"Entered by admin","Menunggu persetujuan admin":"Awaiting admin approval","selesai keesokan harinya":"ends the next day","Tidak ada foto dilampirkan.":"No photos attached.","Memuat foto…":"Loading photos…","Cari nama karyawan…":"Search employee name…","Reset filter":"Reset filter","Rekap PDF":"PDF Recap","Excel":"Excel","Unduh Excel":"Download Excel","Unduh PDF":"Download PDF","Cetak PDF":"Print PDF","Feed Laporan Kejadian":"Incident Report Feed","Lihat semua laporan →":"View all reports →","Lihat peta lengkap →":"View full map →","Statistik & Skor Tim":"Team Statistics & Score","Papan Peringkat":"Leaderboard","Papan Peringkat Tim":"Team Leaderboard","Rata-rata Skor":"Average Score","Skor Tertinggi":"Highest Score","Rasio Kehadiran":"Attendance Ratio","Kehadiran":"Attendance","Penilaian Tim":"Team Scoring","Belum ada data karyawan.":"No employee data yet.",
+"6 Bulan":"6 Months","Mulai":"Start","Dari":"From","Sampai":"To","Berakhir":"End","6 bulan":"6 months","Total CP (rentang ini)":"Total CP (this range)","Total laporan kejadian":"Total incident reports","Laporan baru":"New reports","Sedang diproses":"In progress","Darurat aktif":"Active emergencies","Tingkat selesai":"Completion rate","belum ditangani":"not yet handled","Semua laporan":"All reports","Per kategori":"By category","Laporan untuk ditinjau":"Reports to review","Tinjau":"Review","Darurat & belum selesai":"Emergency & unresolved","Kuartal":"Quarter","Dari laporan masuk sampai selesai · sesuai area dashboard":"From report received to resolved · per dashboard area","Belum ada laporan kejadian yang masuk.":"No incident reports received yet.","Belum ada laporan pada periode ini.":"No reports in this period.","Tidak ada laporan kejadian pada periode ini.":"No incident reports in this period.","Tidak ada laporan kejadian yang perlu ditinjau.":"No incident reports need review.","Buka halaman Laporan Kejadian":"Open Incident Reports page","Buka menu Laporan Kejadian":"Open Incident Reports menu","Total Karyawan":"Total Employees","Hadir Hari Ini":"Present Today","Terlambat Hari Ini":"Late Today","Piket Malam Hari Ini":"Night Duty Today","Alpa Bulan Ini":"Absent This Month","Analitik Kehadiran":"Attendance Analytics","Presensi & Patroli Tim":"Team Attendance & Patrol","Aktivitas Terkini":"Recent Activity","Tambah Pengguna":"Add User","Tambah Anggota":"Add Member","Durasi lembur":"Overtime duration","Hari & tanggal":"Day & date","Diajukan":"Submitted","Diinput":"Entered","Lama proses":"Processing time","Keputusan":"Decision","Diinput oleh admin":"Entered by admin","Menunggu persetujuan admin":"Awaiting admin approval","selesai keesokan harinya":"ends the next day","Tidak ada foto dilampirkan.":"No photos attached.","Memuat foto…":"Loading photos…","Cari nama karyawan…":"Search employee name…","Reset filter":"Reset filter","Rekap PDF":"PDF Recap","Excel":"Excel","Unduh Excel":"Download Excel","Unduh PDF":"Download PDF","Cetak PDF":"Print PDF","Feed Laporan Kejadian":"Incident Report Feed","Lihat semua laporan →":"View all reports →","Lihat peta lengkap →":"View full map →","Statistik & Skor Tim":"Team Statistics & Score","Papan Peringkat":"Leaderboard","Papan Peringkat Tim":"Team Leaderboard","Rata-rata Skor":"Average Score","Skor Tertinggi":"Highest Score","Rasio Kehadiran":"Attendance Ratio","Kehadiran":"Attendance","Penilaian Tim":"Team Scoring","Belum ada data karyawan.":"No employee data yet.",
 "Mulai Patroli":"Start Patrol","Selesai Patroli":"End Patrol","Patroli Aktif":"Active Patrol","Belum Ada Patroli Aktif":"No Active Patrol","Sedang patroli":"On patrol","Sedang Patroli":"On Patrol","Patroli selesai":"Patrol finished","Patroli sedang berjalan":"Patrol in progress","Belum ada patroli berjalan":"No patrol in progress","Peta Live Patroli":"Live Patrol Map","Petugas Sedang Patroli":"Officers on Patrol","Daftar Checkpoint":"Checkpoint List","Checklist Checkpoint":"Checkpoint Checklist","Dikunjungi":"Visited","Mode Piket Malam":"Night Duty Mode","Mengambil lokasi…":"Getting location…","Satelit":"Satellite","Peta":"Map","Perbesar":"Zoom in","Perkecil":"Zoom out","Live":"Live","Update real-time":"Real-time update","Akhiri Paksa":"Force End","Checkpoint":"Checkpoint","Rekap Checkpoint (CP)":"Checkpoint (CP) Recap",
 "Lapor Kejadian":"Report Incident","Laporan Kejadian":"Incident Reports","Laporan Kejadian Saya":"My Incident Reports","Laporan Kejadian Tim":"Team Incident Reports","Kirim Laporan":"Submit Report","Judul":"Title","Kategori":"Category","Prioritas":"Priority","Rendah":"Low","Sedang":"Medium","Tinggi":"High","Darurat":"Emergency","Lainnya":"Other","Kronologi":"Chronology","Pelapor":"Reporter","Foto Kejadian":"Incident Photo","Tandai sebagai Darurat":"Mark as Emergency","Admin akan mendapat notifikasi prioritas.":"Admins will receive a priority notification.","Tandai Diproses":"Mark In Progress","Update Progres":"Update Progress","Selesaikan":"Complete","Simpan Update":"Save Update","Riwayat Penanganan":"Handling History","Detail Laporan Kejadian":"Incident Report Details","Laporan kejadian berhasil dikirim ke admin.":"Incident report sent to admin.","Hapus Laporan":"Delete Report","Lihat Detail":"View Details","Tanggal terbaru":"Newest date","Tanggal terlama":"Oldest date","Urutkan":"Sort",
 "Ajukan Izin/Cuti":"Request Leave","Dari tanggal":"From date","Sampai tanggal":"To date","Alasan":"Reason","Kirim Pengajuan":"Submit Request","Anda belum pernah mengajukan izin/cuti.":"You have not requested any leave yet.","Detail Izin/Cuti":"Leave Details","Durasi izin/cuti":"Leave duration","Total izin/cuti disetujui":"Total approved leave","Lihat riwayat":"View history","Batalkan pengajuan izin/cuti ini?":"Cancel this leave request?","Belum ada pengajuan izin/cuti pada bulan dan kategori ini.":"No leave requests for this month and category.","Ajukan izin atau cuti, pantau persetujuannya, dan lihat riwayatnya.":"Request leave, track its approval, and see its history.","Alasan izin/cuti wajib diisi.":"Leave reason is required.","Pengajuan Izin/Cuti":"Leave Requests","Setujui":"Approve","Tolak":"Reject","Batalkan Persetujuan":"Cancel Approval","Hapus pengajuan":"Delete request","Lampiran":"Attachment","Lampiran (opsional)":"Attachment (optional)","Tidak ada pengajuan pada kategori ini.":"No requests in this category.",
@@ -7422,7 +7480,7 @@ const I18N_EXTRA = {
 "Detail Lintasan (urutan & jam)": "Pass Details (order & time)",
 "Detail cara hitung tiap bagian ada di bawah ini — tinggal klik judulnya untuk buka.": "Details of how each part is calculated are below — just click the title to open.",
 "Di HP vs Laptop & Jika Aplikasi Berhenti Tiba-tiba": "On Phone vs Laptop & If the App Suddenly Stops",
-"Di HP, aplikasi hanya memuat presensi dan patroli 7 hari terakhir, serta 30 izin dan 30 laporan kejadian terbaru. Di laptop, datanya lebih lengkap (presensi sampai 90 hari).": "On a phone, the app only loads the last 7 days of attendance and patrol, plus the latest 30 leave requests and 30 incident reports. On a laptop, the data is more complete (attendance up to 90 days).",
+"Di HP, aplikasi hanya memuat presensi dan patroli 7 hari terakhir, serta 30 izin dan 30 laporan kejadian terbaru. Di laptop, datanya lebih lengkap (presensi, patroli, dan checkpoint sampai 6 bulan).": "On a phone, the app only loads the last 7 days of attendance and patrol, plus the latest 30 leave requests and 30 incident reports. On a laptop, the data is more complete (attendance, patrols and checkpoints up to 6 months).",
 "Di HP, lintasan baru baru dicatat setelah data lintasan selesai dimuat (beberapa detik setelah login), supaya aturan di atas tidak terlewat.": "On a phone, new passes are only recorded after the pass data has finished loading (a few seconds after login), so the rule above is not missed.",
 "Di halaman login ada tulisan kecil \"Versi ...\" di bagian bawah. Sebutkan versi itu saat melapor. Kalau tulisannya tidak ada, HP masih memakai versi lama: hapus data situs di pengaturan browser lalu buka lagi.": "On the login page there is small text \"Version ...\" at the bottom. Mention that version when reporting. If the text is not there, your phone is still using the old version: clear the site data in the browser settings and open it again.",
 "Di layar presensi, jam digital diberi label WIB, WITA, atau WIT supaya jelas jam yang dipakai. Pergantian hari dan logout otomatis jam 00:00 juga mengikuti zona perangkat.": "On the attendance screen, the digital clock is labeled WIB, WITA, or WIT so it is clear which time is used. The day change and automatic logout at 00:00 also follow the device time zone.",
@@ -8557,6 +8615,16 @@ function setLang(l) {
   i18nWalk(document.body);
   window.dispatchEvent(new Event("app-lang"));
 }
+// Jumlah hari (izin/cuti, laporan) supaya ikut berbahasa Inggris
+const _dayEn = n => n + (String(n) === "1" ? " day" : " days");
+const _wdEn = n => n + (String(n) === "1" ? " working day" : " working days");
+I18N_PAT.en.unshift(
+  [/^(\d+) hari$/, n => _dayEn(n)],
+  [/^(\d+) hari kerja$/, n => _wdEn(n)],
+  [/^Total disetujui: (\d+) hari · (\d+)x$/, (d, c) => "Total approved: " + _dayEn(d) + " · " + c + "x"],
+  [/^Total hari: (\d+) hari kerja$/, d => "Total days: " + _wdEn(d)],
+  [/^Diajukan (.+) · (\d+) hari kerja( · ada lampiran)?$/, (t, d, a) => "Submitted " + i18nDates(t) + " · " + _wdEn(d) + (a ? " · has attachment" : "")]
+);
 (function startI18n() {
   const wrap = fn => { const o = window[fn]; if (typeof o === "function") window[fn] = function (m) { return o.call(window, i18nT(String(m == null ? "" : m))); }; };
   wrap("alert"); wrap("confirm");
@@ -14144,10 +14212,11 @@ function buildTeamReportRecap(monthKey, areaId) {
     else if (r.status === STATUS.PIKET_MALAM) x.piket++;
   });
   const today = todayDateStrWITA(getTrustedNow());
-  getLeaveRequestsForMonth(monthKey).filter(l => l.status === LEAVE_STATUS.APPROVED && inScope(l.userId)).forEach(l => {
-    // Hari izin = semua hari (Senin sampai Minggu) dalam rentang izin yang masuk bulan ini dan sudah lewat/hari ini.
-    const n = eachDayInRange(l.startDate, l.endDate).filter(d => d.startsWith(monthKey) && d <= today).length;
-    if (n) row(l.userId, l.userName).izin += n;
+  const monthLeaves = getLeaveRequestsForMonth(monthKey);
+  const monthRecords = getRecordsForMonth(monthKey);
+  getUsers().filter(u => inScope(u.id) && !canAccessAdminPanel(u)).forEach(u => {
+    const n = izinDatesForMonth(u.id, monthKey, monthRecords, monthLeaves).size;
+    if (n) row(u.id, u.name).izin = n;
   });
   getKejadianReportsForMonth(monthKey).filter(k => k.createdAt && inScope(k.userId) && todayDateStrWITA(new Date(k.createdAt)).startsWith(monthKey)).forEach(k => {
     const x = row(k.userId, k.userName);
@@ -15150,6 +15219,7 @@ function RekapPDFModal({
   const users = useMemo(() => allUsers.filter(u => userInArea(u.id, areaId)), [allUsers, areaId, store.settings]);
   const [selectedUserId, setSelectedUserId] = useState(users[0]?.id || "");
   const [selectedMonth, setSelectedMonth] = useState(currentMonthKey());
+  useMonthHistory(selectedMonth);
   const [endMonth, setEndMonth] = useState(currentMonthKey());
   const [previewing, setPreviewing] = useState(false);
   const [loadingMonth, setLoadingMonth] = useState(null);
@@ -15286,6 +15356,7 @@ function RekapPDFModal({
       // bulan lama di luar jendela data live perlu diambil dulu supaya rekap akurat
       for (const mk of rangeMonths) {
         if (`${mk}-01` < cutoffDateStr && !oldRecordsCache[mk]) await ensureRecordsForMonthLoaded(mk);
+        await ensureHistoryForMonth(mk);
       }
       await new Promise(r => setTimeout(r, 80));
       if (isAll) exportRekapMultiPDF(users, rangeMonths.length ? rangeMonths : [selectedMonth]);else if (rangeMonths.length <= 1) exportRekapPDF(selectedUser, selectedMonth, previewRecords);else exportRekapRangePDF(selectedUser, rangeMonths);
@@ -16029,7 +16100,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
       h("div", { className: "kj-card", style: { textAlign: "center", padding: "28px 20px" } },
         h("div", { className: "kj-head", style: { justifyContent: "center", marginBottom: 10 } },
           h("div", null, h("h2", { className: "kj-go", ...goProps }, "Laporan Kejadian", " →"), h("p", null, range === "all" ? "Belum ada laporan kejadian yang masuk." : "Tidak ada laporan kejadian pada periode ini."))),
-        h("div", { className: "kj-seg", style: { marginBottom: 14 } }, [["30", "30 hari"], ["90", "Kuartal"], ["all", "Semua"]].map(([v, t]) => h("button", { key: v, className: range === v ? "on" : "", onClick: () => setRange(v) }, t))),
+        h("div", { className: "kj-seg", style: { marginBottom: 14 } }, [["30", "30 hari"], ["180", "6 Bulan"], ["all", "Semua"]].map(([v, t]) => h("button", { key: v, className: range === v ? "on" : "", onClick: () => setRange(v) }, t))),
         h("div", null, h("button", { className: "kj-btn", onClick: () => onNavigate && onNavigate("kejadian") }, "Buka halaman Laporan Kejadian"))));
   }
   return h("div", { className: "kj-wrap" },
@@ -16043,7 +16114,7 @@ function KejadianOverview({ reports, onNavigate, onOpen }) {
     h("div", { className: "kj-card" },
       h("div", { className: "kj-head" },
         h("div", null, h("h2", { className: "kj-go", ...goProps }, "Laporan Kejadian", " →"), h("p", null, "Dari laporan masuk sampai selesai · sesuai area dashboard")),
-        h("div", { className: "kj-seg" }, [["30", "30 hari"], ["90", "Kuartal"], ["all", "Semua"]].map(([v, t]) => h("button", { key: v, className: range === v ? "on" : "", onClick: () => setRange(v) }, t)))),
+        h("div", { className: "kj-seg" }, [["30", "30 hari"], ["180", "6 Bulan"], ["all", "Semua"]].map(([v, t]) => h("button", { key: v, className: range === v ? "on" : "", onClick: () => setRange(v) }, t)))),
       h("div", { className: "kj-pipe" },
         Stage("Semua", "", total, null),
         Stage("Baru", "", baru),
@@ -18614,6 +18685,7 @@ function EmployeesPage() {
   const [formTarget, setFormTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [monthKey, setMonthKey] = useState(currentMonthKey());
+  useMonthHistory(monthKey);
   const [loadingMonth, setLoadingMonth] = useState(null);
   const [monthLoadError, setMonthLoadError] = useState("");
   const employees = useMemo(() => getScopedEmployees(), [refreshKey, store.users, store.settings]);
@@ -19188,7 +19260,7 @@ function LeaveRequestsPage({ onChanged }) {
         anyColF ? h("button", { type: "button", className: "ot-fbar-reset", onClick: resetColF }, h(Icon, { name: "rotate-ccw", size: 14 }), " Reset filter") : null),
       h("div", { className: "ot-wrap" },
         h("table", { className: "ot-tbl" },
-          h("thead", null, h("tr", null, ["Karyawan", "Diajukan", "Mulai", "Selesai", "Durasi", "Alasan", "Status", "Aksi"].map(c => h("th", { key: c }, c)))),
+          h("thead", null, h("tr", null, ["Karyawan", "Diajukan", "Mulai", "Berakhir", "Durasi", "Alasan", "Status", "Aksi"].map(c => h("th", { key: c }, c)))),
           h("tbody", null, sorted.length === 0 ? h("tr", null, h("td", { colSpan: 8, style: { padding: "36px 12px", textAlign: "center", color: "var(--t-faint)", fontSize: 14 } }, "Tidak ada pengajuan pada kategori ini.")) : pageItems.map(lv => h(LeaveTableRow, {
             key: lv.id, lv, empTotal: recapMap[lv.userId], canDecide, canRemove: canEdit, busy: busyId === lv.id,
             onDecide: (d, note) => doDecide(lv, d, note),
@@ -20539,6 +20611,7 @@ function PenilaianPage({
 }) {
   useStoreSync();
   const [monthKey, setMonthKey] = useState(currentMonthKey());
+  useMonthHistory(monthKey);
   const [loadingMonth, setLoadingMonth] = useState(null);
   const [monthLoadError, setMonthLoadError] = useState("");
   const cutoffDateStr = useMemo(() => todayDateStrWITA(new Date(Date.now() - LIVE_RECORD_DAYS * 24 * 60 * 60 * 1000)), []);
@@ -20856,6 +20929,7 @@ function PenilaianAdminPage() {
   const h = React.createElement;
   useStoreSync();
   const [monthKey, setMonthKey] = useState(currentMonthKey());
+  useMonthHistory(monthKey);
   const [areaFilter, setAreaFilter] = useState("all");
   const [loadingMonth, setLoadingMonth] = useState(null);
   const [monthLoadError, setMonthLoadError] = useState("");
@@ -22392,7 +22466,7 @@ function PanduanPage() {
     React.createElement("p", { style: { fontWeight: 700, color: "var(--navy-900)", marginBottom: 2 } }, "Data di HP sengaja diringankan"),
     React.createElement(GuideList, {
       items: [
-        "Di HP, aplikasi hanya memuat presensi dan patroli 7 hari terakhir, serta 30 izin dan 30 laporan kejadian terbaru. Di laptop, datanya lebih lengkap (presensi sampai 90 hari).",
+        "Di HP, aplikasi hanya memuat presensi dan patroli 7 hari terakhir, serta 30 izin dan 30 laporan kejadian terbaru. Di laptop, datanya lebih lengkap (presensi, patroli, dan checkpoint sampai 6 bulan).",
         "Setelah login, data berat dimuat bertahap dalam beberapa detik, jadi beberapa angka atau daftar bisa muncul sedikit terlambat.",
         "Bulan yang lebih lama tetap bisa dibuka lewat filter bulan di halaman riwayat/rekap. Angka rekap bulan berjalan di HP bisa belum mencakup seluruh bulan.",
         "Untuk rekap lengkap, ekspor, dan menghapus data (mis. Hapus rit ganda berurutan), gunakan laptop.",
@@ -22655,6 +22729,24 @@ function RekapRitPage() {
   // rekap ini benar-benar cocok dengan tanggal WITA yang tersimpan di data rit checkpoint.
   const [dateFilter, setDateFilter] = useState(todayDateStrWITA(getTrustedNow()));
   const [monthFilter, setMonthFilter] = useState(todayDateStrWITA(getTrustedNow()).slice(0, 7));
+  const [dateEnd, setDateEnd] = useState(todayDateStrWITA(getTrustedNow()));
+  const todayCp = todayDateStrWITA(getTrustedNow());
+  const minCp = (() => { const d = new Date(todayCp + "T00:00:00"); d.setMonth(d.getMonth() - 6); return todayDateStr(d); })();
+  const rangeFrom = dateFilter <= dateEnd ? dateFilter : dateEnd;
+  const rangeTo = dateFilter <= dateEnd ? dateEnd : dateFilter;
+  const isRange = rangeFrom !== rangeTo;
+  const rangeMonthKeys = (() => {
+    const out = [];
+    let [y, m] = (rangeFrom < minCp ? minCp : rangeFrom).slice(0, 7).split("-").map(Number);
+    while (out.length < 8) {
+      const key = y + "-" + String(m).padStart(2, "0");
+      if (key > rangeTo.slice(0, 7)) break;
+      out.push(key);
+      if (++m > 12) { m = 1; y++; }
+    }
+    return out.length ? out.join(",") : rangeFrom.slice(0, 7);
+  })();
+  const hist = useMonthHistory(mode === "harian" ? rangeMonthKeys : monthFilter);
   const [checkpointFilter, setCheckpointFilter] = useState("");
   const [nameFilter, setNameFilter] = useState("");
   const [areaFilter, setAreaFilter] = useState("all");
@@ -22672,9 +22764,9 @@ function RekapRitPage() {
   const [notice, setNotice] = useState(null); // { ok, text }
   const [dupBusy, setDupBusy] = useState(false);
   async function handleRemoveDuplicates() {
-    const from = mode === "harian" ? dateFilter : monthFilter + "-01";
-    const to = mode === "harian" ? dateFilter : monthFilter + "-31";
-    const scopeLabel = mode === "harian" ? dateFilter : monthFilter;
+    const from = mode === "harian" ? rangeFrom : monthFilter + "-01";
+    const to = mode === "harian" ? rangeTo : monthFilter + "-31";
+    const scopeLabel = mode === "harian" ? (isRange ? rangeFrom + " s/d " + rangeTo : rangeFrom) : monthFilter;
     const dups = findConsecutiveDuplicatePasses(from, to);
     if (dups.length === 0) {
       setNotice({ ok: true, text: `Tidak ada rit ganda berurutan pada ${scopeLabel}.` });
@@ -22705,7 +22797,7 @@ function RekapRitPage() {
   const checkpoints = useMemo(() => getCheckpointsForArea(areaFilter), [store.checkpoints, store.settings, store.users, areaFilter]);
 
   // ---- Mode Harian (existing) ----
-  const dailyRecap = useMemo(() => getRitRecap(dateFilter, checkpointFilter || null, areaFilter), [dateFilter, checkpointFilter, areaFilter, store.checkpointPasses, store.users, store.settings]);
+  const dailyRecap = useMemo(() => getRitRecap(rangeFrom, checkpointFilter || null, areaFilter, rangeTo), [rangeFrom, rangeTo, checkpointFilter, areaFilter, store.checkpointPasses, store.users, store.settings]);
   const filteredDaily = useMemo(() => sortByName(dailyRecap.filter(r => !nameFilter || r.userName.toLowerCase().includes(nameFilter.toLowerCase()))), [dailyRecap, nameFilter, sortMode]);
   const totalDaily = dailyRecap.reduce((sum, r) => sum + r.count, 0);
   const activeDailyCount = dailyRecap.filter(r => r.count > 0).length;
@@ -22734,19 +22826,21 @@ function RekapRitPage() {
     return { days, byUser };
   }, [monthFilter, checkpointFilter, store.checkpointPasses]);
 
-  const exportOpts = { mode: mode === "matriks" ? "bulanan" : mode, dateStr: dateFilter, monthStr: monthFilter, checkpointId: checkpointFilter || null, nameQuery: nameFilter, areaFilter, sortMode };
+  const exportOpts = { mode: mode === "matriks" ? "bulanan" : mode, dateStr: rangeFrom, dateTo: rangeTo, monthStr: monthFilter, checkpointId: checkpointFilter || null, nameQuery: nameFilter, areaFilter, sortMode };
   function clearFilters() {
     setDateFilter(todayDateStrWITA(getTrustedNow()));
+    setDateEnd(todayDateStrWITA(getTrustedNow()));
     setMonthFilter(todayDateStrWITA(getTrustedNow()).slice(0, 7));
     setCheckpointFilter("");
     setNameFilter("");
     setSortMode("az");
     setAreaFilter("all");
   }
-  const isFiltered = mode === "harian" ? (dateFilter !== todayDateStrWITA(getTrustedNow()) || checkpointFilter || nameFilter || sortMode !== "az") : (monthFilter !== todayDateStrWITA(getTrustedNow()).slice(0, 7) || checkpointFilter || nameFilter || sortMode !== "az");
+  const isFiltered = mode === "harian" ? (dateFilter !== todayDateStrWITA(getTrustedNow()) || dateEnd !== todayDateStrWITA(getTrustedNow()) || checkpointFilter || nameFilter || sortMode !== "az") : (monthFilter !== todayDateStrWITA(getTrustedNow()).slice(0, 7) || checkpointFilter || nameFilter || sortMode !== "az");
 
   const headerEl = React.createElement("div", { style: { marginBottom: 20 } },
     React.createElement("h1", { style: { fontSize: 20, fontWeight: 700, color: "var(--navy-900)" } }, "Rekap Checkpoint (CP)"),
+    (hist.loading || hist.error) && React.createElement("p", { style: { fontSize: 13, fontWeight: 600, color: hist.error ? "var(--red)" : "var(--amber)" } }, hist.error || "Memuat riwayat…"),
     React.createElement("p", { style: { color: "var(--navy-700)", fontSize: 14, marginTop: 2 } },
       "Jumlah lintasan (CP) tiap karyawan melewati checkpoint — tiap kali masuk radius checkpoint dihitung 1 CP, KECUALI checkpoint yang sama dengan CP sebelumnya (harus mampir checkpoint lain dulu supaya terhitung lagi). Pilih mode Per Tanggal untuk rekap 1 hari, Per Bulan untuk melihat total per checkpoint sebulan (mis. \u201cRivaldo lewat STO Bahu berapa kali bulan ini\u201d), atau Per Hari (1 Bulan) untuk melihat semua tanggal sekaligus tanpa memilih satu per satu.")
   );
@@ -22785,7 +22879,7 @@ function RekapRitPage() {
     style: { gap: 12, marginBottom: 20, flexWrap: "wrap" }
   },
     React.createElement("div", { className: "card", style: { padding: "14px 18px", flex: "1 1 160px" } },
-      React.createElement("p", { style: { fontSize: 12, color: "var(--navy-700)" } }, mode === "harian" ? "Total CP (tanggal ini)" : "Total CP (bulan ini)"),
+      React.createElement("p", { style: { fontSize: 12, color: "var(--navy-700)" } }, mode === "harian" ? (isRange ? "Total CP (rentang ini)" : "Total CP (tanggal ini)") : "Total CP (bulan ini)"),
       React.createElement("p", { style: { fontSize: 24, fontWeight: 700, color: "var(--navy-900)" } }, mode === "harian" ? totalDaily : totalMonthly)
     ),
     React.createElement("div", { className: "card", style: { padding: "14px 18px", flex: "1 1 160px" } },
@@ -22799,11 +22893,11 @@ function RekapRitPage() {
   // karena bonus rute dihitung per tanggal, bukan per bulan). Menunjukkan checkpoint apa saja yang
   // benar-benar dilewati tiap tim hari itu — termasuk kalau ada yang di luar rute resminya — supaya
   // admin bisa langsung lihat kenapa bonus rute didapat/tidak.
-  const teamRouteCompareEl = mode === "harian" ? (() => {
+  const teamRouteCompareEl = mode === "harian" && !isRange ? (() => {
     const cmpTeams = getRouteCompareTeams(areaFilter);
     if (cmpTeams.length < 1) return null;
-    const cmpMaps = cmpTeams.map(t => getTeamCheckpointOriginalNamesForDate(t, dateFilter));
-    const bonusIds = getRouteBonusTeamIdsOnDate(dateFilter);
+    const cmpMaps = cmpTeams.map(t => getTeamCheckpointOriginalNamesForDate(t, rangeFrom));
+    const bonusIds = getRouteBonusTeamIdsOnDate(rangeFrom);
     const bonus = cmpTeams.some(t => bonusIds.has(t.id));
     const bothPatrolled = cmpMaps.filter(m => m.size > 0).length >= 2 || bonus;
     function renderTeamColumn(team, map) {
@@ -22850,13 +22944,19 @@ function RekapRitPage() {
 
   const filterEl = React.createElement("div", { className: "card", style: { padding: 16, marginBottom: 20 } },
     React.createElement("div", { className: "flex", style: { flexWrap: "wrap", alignItems: "center", gap: 12 } },
-      mode === "harian" ? React.createElement("input", {
-        type: "date",
-        value: dateFilter,
-        onChange: e => setDateFilter(e.target.value || todayDateStrWITA(getTrustedNow())),
-        className: "input",
-        style: { width: "auto", color: "var(--navy-700)" }
-      }) : React.createElement("input", {
+      mode === "harian" ? React.createElement("div", { className: "flex", style: { flexWrap: "wrap", alignItems: "center", gap: 8 } },
+        ...[["Dari", dateFilter, setDateFilter, minCp, dateEnd], ["Sampai", dateEnd, setDateEnd, dateFilter, todayCp]].map(([lab, val, set, mn, mx]) =>
+          React.createElement("label", { key: lab, className: "flex", style: { alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "var(--navy-700)" } }, lab,
+            React.createElement("input", { type: "date", value: val, min: mn, max: mx, onChange: e => set(e.target.value || todayCp), className: "input", style: { width: "auto", color: "var(--navy-700)" } }))),
+        ...[["7 hari", 6], ["30 hari", 29], ["6 bulan", null]].map(([lab, back]) =>
+          React.createElement("button", { key: lab, type: "button", className: "btn btn-sm", style: { background: "var(--navy-50)", color: "var(--navy-700)", border: "1px solid var(--line)" },
+            onClick: () => {
+              const d = new Date(todayCp + "T00:00:00");
+              if (back != null) d.setDate(d.getDate() - back);
+              setDateFilter(back == null ? minCp : todayDateStr(d));
+              setDateEnd(todayCp);
+            } }, lab))
+      ) : React.createElement("input", {
         type: "month",
         value: monthFilter,
         onChange: e => setMonthFilter(e.target.value || todayDateStrWITA(getTrustedNow()).slice(0, 7)),
@@ -22988,7 +23088,7 @@ function RekapRitPage() {
                   fontSize: 12, color: "var(--navy-900)", background: "#fff",
                   border: "1px solid var(--line)", borderRadius: 20, padding: "4px 10px"
                 }
-              }, `#${i + 1} \u00b7 ${p.checkpointName} \u00b7 ${formatDateTimeShortID(p.time).split(", ")[1]}`))
+              }, `#${i + 1} \u00b7 ${p.checkpointName} \u00b7 ${isRange ? formatDateTimeShortID(p.time) : formatDateTimeShortID(p.time).split(", ")[1]}`))
             )
           )
         ));
@@ -24123,6 +24223,8 @@ function BackupArchiveCard() {
       }
       // Bersihkan juga dari data yang lagi tampil di layar (in-memory) supaya UI langsung update
       // tanpa perlu tunggu listener live menyusul.
+      _purgeHistory("patrols", p => p.date >= summary.fromDate && p.date <= summary.toDate);
+      _purgeHistory("checkpointPasses", c => c.date >= summary.fromDate && c.date <= summary.toDate);
       store.records = store.records.filter(r => r.date < summary.fromDate || r.date > summary.toDate);
       store.patrols = store.patrols.filter(p => p.date < summary.fromDate || p.date > summary.toDate);
       store.checkpointPasses = store.checkpointPasses.filter(c => c.date < summary.fromDate || c.date > summary.toDate);
