@@ -5345,16 +5345,18 @@ function getEffectiveRecordsForUserMonth(userId, userName, monthKey) {
     if (realDates.has(dateStr)) continue;
     if (!monthLoaded && dateStr < liveFromStr) continue;
     const sch = getScheduleFor(userId, dateStr);
+    // Tanggal yang dicakup izin yang sudah disetujui selalu tampil sebagai "Izin" (bukan Alpa, bukan hilang) walau jadwalnya
+    // Standby/Off/kosong dan catatan Izin-nya belum dibuat (mis. 26 Des di tengah izin 23-26 Des).
+    const onLeave = approvedLeaves.some(l => l.startDate <= dateStr && dateStr <= l.endDate);
     // Ada jadwal resmi: "Off" tidak pernah dihitung Alpa; "Masuk"/"Piket Malam" tanpa presensi = Alpa.
     // Tidak ada jadwal sama sekali: tanpa presensi tetap Alpa (semua hari, termasuk Sabtu/Minggu).
-    if (sch && (sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN)) continue;
-    if (approvedLeaves.some(l => l.startDate <= dateStr && dateStr <= l.endDate)) continue;
+    if (!onLeave && sch && (sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN)) continue;
     synthetic.push({
       id: `synthetic-${userId}-${dateStr}`,
       userId,
       userName,
       date: dateStr,
-      status: STATUS.ALPHA,
+      status: onLeave ? STATUS.IZIN : STATUS.ALPHA,
       synthetic: true,
       checkInTime: null,
       checkOutTime: null,
@@ -15753,7 +15755,7 @@ function AdminRecordDetail({
     }
   }, record.status === STATUS.IZIN ? /*#__PURE__*/React.createElement(IzinDetailBody, {
     record: record
-  }) : record.synthetic ? /*#__PURE__*/React.createElement("div", {
+  }) : (record.synthetic && record.status !== STATUS.IZIN) ? /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 18,
@@ -16922,7 +16924,7 @@ function AdminDashboard({
       style: {
         color: "var(--navy-700)"
       }
-    }, "—") : r.synthetic ? /*#__PURE__*/React.createElement("span", {
+    }, "—") : (r.synthetic && r.status !== STATUS.IZIN) ? /*#__PURE__*/React.createElement("span", {
       style: {
         color: "var(--navy-700)"
       }
