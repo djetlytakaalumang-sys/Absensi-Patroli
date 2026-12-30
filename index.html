@@ -2972,7 +2972,7 @@ async function decideLeaveRequest(id, decision, byName, note) {
     leaveWorkingDates(leave.userId, leave.startDate, leave.endDate).forEach(dateStr => {
       if (checkedInDates.has(dateStr)) return;
       const sch = getScheduleFor(leave.userId, dateStr);
-      if (sch) {
+      if (sch && !sch.synthetic) {
         const izinSch = {
           id: sch.id,
           userId: sch.userId,
@@ -3441,15 +3441,51 @@ function withLeaveOverlay(sch) {
 function getSchedules() {
   return approvedLeaveIndex().size === 0 ? store.schedules : store.schedules.map(withLeaveOverlay);
 }
+// Tanggal yang dicakup izin disetujui tapi TIDAK punya dokumen jadwal sama sekali: tetap dibaca sebagai jadwal "Izin"
+// (jadi di grid Jadwal tertulis I, bukan "-"), kecuali orangnya sudah check-in di tanggal itu.
+function leaveOnlySchedule(userId, dateStr) {
+  const list = approvedLeaveIndex().get(userId);
+  if (!list) return null;
+  const lv = list.find(l => l.startDate <= dateStr && dateStr <= l.endDate);
+  if (!lv) return null;
+  if (store.records.some(r => r.userId === userId && r.date === dateStr && r.checkInTime)) return null;
+  return {
+    id: `leave-${userId}-${dateStr}`,
+    userId,
+    userName: lv.userName,
+    date: dateStr,
+    type: SCHEDULE_TYPE.IZIN,
+    leaveId: lv.id,
+    prevType: null,
+    synthetic: true
+  };
+}
 function getScheduleFor(userId, dateStr) {
   const sch = store.schedules.find(s => s.userId === userId && s.date === dateStr) || null;
-  return withLeaveOverlay(sch);
+  return sch ? withLeaveOverlay(sch) : leaveOnlySchedule(userId, dateStr);
 }
 function getSchedulesForDate(dateStr) {
-  return store.schedules.filter(s => s.date === dateStr).map(withLeaveOverlay);
+  const out = store.schedules.filter(s => s.date === dateStr).map(withLeaveOverlay);
+  const have = new Set(out.map(s => s.userId));
+  approvedLeaveIndex().forEach((list, userId) => {
+    if (have.has(userId)) return;
+    const sc = leaveOnlySchedule(userId, dateStr);
+    if (sc) out.push(sc);
+  });
+  return out;
 }
 function getSchedulesForUserMonth(userId, monthKey) {
-  return store.schedules.filter(s => s.userId === userId && s.date.startsWith(monthKey)).map(withLeaveOverlay);
+  const out = store.schedules.filter(s => s.userId === userId && s.date.startsWith(monthKey)).map(withLeaveOverlay);
+  const list = approvedLeaveIndex().get(userId);
+  if (list) {
+    const have = new Set(out.map(s => s.date));
+    list.forEach(l => eachDayInRange(l.startDate, l.endDate).forEach(d => {
+      if (!d.startsWith(monthKey) || have.has(d)) return;
+      const sc = leaveOnlySchedule(userId, d);
+      if (sc) { out.push(sc); have.add(d); }
+    }));
+  }
+  return out;
 }
 
 /* ======================= RIWAYAT LOGIN ======================= */
@@ -5340,14 +5376,15 @@ function getEffectiveRecordsForUserMonth(userId, userName, monthKey) {
   const monthLoaded = !!oldRecordsCache[monthKey];
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = `${monthKey}-${String(day).padStart(2, "0")}`;
-    if (dateStr >= todayStr) break;
     if (joinDate && dateStr < joinDate) continue;
     if (realDates.has(dateStr)) continue;
-    if (!monthLoaded && dateStr < liveFromStr) continue;
-    const sch = getScheduleFor(userId, dateStr);
     // Tanggal yang dicakup izin yang sudah disetujui selalu tampil sebagai "Izin" (bukan Alpa, bukan hilang) walau jadwalnya
-    // Standby/Off/kosong dan catatan Izin-nya belum dibuat (mis. 26 Des di tengah izin 23-26 Des).
+    // Standby/Off/kosong dan catatan Izin-nya belum dibuat (mis. 26 Des di tengah izin 23-26 Des). Berlaku juga untuk hari ini
+    // dan tanggal ke depan dalam rentang izin; hari ini/ke depan TANPA izin tidak pernah ditandai Alpa.
     const onLeave = approvedLeaves.some(l => l.startDate <= dateStr && dateStr <= l.endDate);
+    if (dateStr >= todayStr && !onLeave) continue;
+    if (!onLeave && !monthLoaded && dateStr < liveFromStr) continue;
+    const sch = getScheduleFor(userId, dateStr);
     // Ada jadwal resmi: "Off" tidak pernah dihitung Alpa; "Masuk"/"Piket Malam" tanpa presensi = Alpa.
     // Tidak ada jadwal sama sekali: tanpa presensi tetap Alpa (semua hari, termasuk Sabtu/Minggu).
     if (!onLeave && sch && (sch.type === SCHEDULE_TYPE.OFF || sch.type === SCHEDULE_TYPE.IZIN)) continue;
@@ -16193,13 +16230,15 @@ function AdminDashboard({
     return out;
   })();
   const rangeKey = rangeMonths.join(",");
+  // bulan depan ikut diperiksa supaya tanggal izin yang melewati akhir bulan tetap tampil
+  const mkNext = (() => { const [y, m] = mk.split("-").map(Number); return m === 12 ? (y + 1) + "-01" : y + "-" + String(m + 1).padStart(2, "0"); })();
   const allRecords = useMemo(() => {
     const base = rangeMonths.length ? _mergeById(getRecords(), rangeMonths.flatMap(m => oldRecordsCache[m] || []), r => r.id || (r.userId + "|" + r.date)) : getRecords();
     const real = base.filter(r => inDashArea(r.userId)).map(withEffectiveStatus);
     const realKeys = new Set(real.map(r => `${r.userId}__${r.date}`));
     const synthetic = [];
     users.forEach(u => {
-      [...new Set([mk, mkPrev, ...rangeMonths])].forEach(k => {
+      [...new Set([mk, mkPrev, mkNext, ...rangeMonths])].forEach(k => {
         getEffectiveRecordsForUserMonth(u.id, u.name, k).forEach(r => {
           if (r.synthetic && !realKeys.has(`${r.userId}__${r.date}`)) synthetic.push(r);
         });
